@@ -15,7 +15,8 @@
         { "source": "/studio", "destination": "/index.html" },
         { "source": "/team", "destination": "/index.html" },
         { "source": "/lab", "destination": "/index.html" },
-        { "source": "/status", "destination": "/index.html" }
+        { "source": "/status", "destination": "/index.html" },
+        { "source": "/:path((?!assets/|strategy\\.html|.*\\.[^/]+$).*)", "destination": "/index.html" }
       ]
     }
   },

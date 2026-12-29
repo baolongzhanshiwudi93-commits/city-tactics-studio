@@ -69,14 +69,14 @@ function keyMove(event: KeyboardEvent, id: number | 'ball') {
         :x2="positions[entry.player.id]?.x" :y2="positions[entry.player.id]?.y" />
     </svg>
     <i v-for="(p,i) in studio.live?.opponents" :key="i" class="rival-marker" :style="{left:`${p.x}%`,top:`${p.y}%`}"></i>
-    <button v-for="entry in studio.display?.xi" :key="entry.player.id" class="pitch-player" :disabled="studio.reference"
+    <button v-for="entry in studio.display?.xi" :key="entry.player.id" class="pitch-player"
       :class="{ selected: studio.selectedId === entry.player.id, keeper: entry.player.position === 'GK',
         moving: dragging === entry.player.id, outgoing: studio.pendingOut === entry.player.id }"
       :style="{ left: `${positions[entry.player.id]?.x}%`, top: `${positions[entry.player.id]?.y}%` }"
       :aria-label="`${entry.number ?? ''} ${playerName(entry.player)}`" :aria-pressed="studio.selectedId === entry.player.id"
       :title="`${playerName(entry.player)} · ${entry.role}`" :data-player="entry.player.id"
       @pointerdown="start($event, entry.player.id)" @keydown="keyMove($event, entry.player.id)"
-      @click="studio.selectedId = entry.player.id">
+      @click="studio.reference?$router.push({path:'/team',query:{player:playerName(entry.player)}}):studio.selectedId = entry.player.id">
       <PlayerAvatar :player="entry.player" /><b class="kit-number">{{ entry.number ?? '–' }}</b>
       <span class="player-caption">{{ playerName(entry.player).split(/[ ·]/).at(-1) }}</span>
     </button>

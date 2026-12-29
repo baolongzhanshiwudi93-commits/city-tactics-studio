@@ -15,11 +15,12 @@ const studio = useStudioStore()
       <RouterLink to="/"><CalendarDays/>赛前预测</RouterLink>
       <RouterLink to="/classics"><Trophy/>经典回顾</RouterLink>
       <RouterLink to="/replays"><Clapperboard/>近期回顾</RouterLink>
-      <RouterLink to="/studio" :class="{'router-link-exact-active':$route.name==='lab'}"><PanelsTopLeft/>玩家自定义</RouterLink>
+      <RouterLink to="/studio"><PanelsTopLeft/>自由推演</RouterLink>
+      <RouterLink to="/lab"><Waypoints/>六阶段战术</RouterLink>
       <RouterLink to="/team"><Users/>球队管理</RouterLink>
     </nav>
     <RouterLink to="/status" class="daily-badge" title="服务状态" aria-label="服务状态" :class="{warn:studio.squad?.sync_failed}"><Activity/>
-      <span>{{ studio.squad?.last_success ? '阵容 ' + new Date(studio.squad.last_success).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}) : '服务状态' }}</span>
+      <span>{{ studio.squad?.last_success ? '数据更新于 ' + new Date(studio.squad.last_success).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}) : '服务状态' }}</span>
     </RouterLink>
   </header>
   <RouterView :key="$route.path" />

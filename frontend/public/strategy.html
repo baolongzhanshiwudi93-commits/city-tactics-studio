@@ -481,7 +481,7 @@ SOFTWARE.
       <div class="panel">
         <h3>阵型与对手</h3>
         <div class="grid2">
-          <label class="fld">曼城阵型（六套）
+          <label class="fld">曼城阵型
             <select id="formationSel"></select>
           </label>
           <label class="fld">对手阵型
@@ -3555,7 +3555,70 @@ var FORMATIONS = {
   '4-1-4-1': [GK].concat(BACK4, [slot('后腰', 6, 50, 64), slot('左前卫', 11, 14, 42), slot('左中场', 8, 38, 45),
     slot('右中场', 10, 62, 45), slot('右前卫', 7, 86, 42), slot('中锋', 9, 50, 18)])
 };
-var FORMATION_NAMES = Object.keys(FORMATIONS);
+// 新阵型按行生成；原六套坐标不变，场上号码优先沿用原球员。
+var BACK5=[slot('左翼卫',3,10,72),slot('左中卫',4,30,78),slot('中卫',5,50,81),slot('右中卫',6,70,78),slot('右翼卫',2,90,72)];
+function addShape(code,...rows){
+  const back=({'3':BACK3,'4':BACK4,'5':BACK5})[code[0]];
+  const numbers=[8,10,7,11,6,2,9].filter(n=>!back.some(p=>p.number===n));
+  const front=rows.flatMap(([y,names,span=72])=>{
+    const roles=names.split(' ');
+    return roles.map((r,i)=>slot(r,0,roles.length===1?50:50-span/2+span*i/(roles.length-1),y));
+  });
+  front.forEach((p,i)=>p.number=numbers[i]);
+  FORMATIONS[code]=[GK,...back,...front];
+}
+const fourMid=[51,'左前卫 左中场 右中场 右前卫',66],threeMid=[52,'左中场 后腰 右中场',50],
+  doublePivot=[59,'左后腰 右后腰',30],twoForwards=[21,'左中锋 右中锋',30],wingMid=[53,'左翼卫 左中场 右中场 右翼卫',80],
+  threeForwards=[24,'左边锋 中锋 右边锋',66],striker=[19,'中锋'];
+addShape('4-4-1-1',fourMid,[34,'前腰'],striker);
+addShape('4-3-1-2',threeMid,[36,'前腰'],twoForwards);
+addShape('4-1-3-2',[63,'后腰'],[45,'左中场 前腰 右中场',60],twoForwards);
+addShape('4-2-2-2',doublePivot,[40,'左前腰 右前腰',42],twoForwards);
+addShape('4-5-1',[49,'左前卫 左中场 后腰 右中场 右前卫',78],[26,'中锋']);
+addShape('4-2-4',doublePivot,[25,'左边锋 左中锋 右中锋 右边锋',78]);
+addShape('3-4-3',wingMid,threeForwards);
+addShape('3-4-2-1',wingMid,[36,'左前腰 右前腰',37],striker);
+addShape('3-4-1-2',wingMid,[36,'前腰'],twoForwards);
+addShape('5-4-1',fourMid,[29,'中锋']);
+addShape('5-3-2',threeMid,twoForwards);
+addShape('5-2-3',doublePivot,threeForwards);
+const shapeNotes={
+ '4-3-3':'两翼拉宽、前场压迫强；单后腰覆盖压力大；适合主动控球。',
+ '4-2-3-1':'双后腰保护中路；单锋可能孤立；适合稳健推进。',
+ '4-4-2':'双线紧凑；中路可能少一人；适合中位拦截。',
+ '4-1-4-1':'中路层次清晰；后腰两侧易被穿透；适合封锁中场。',
+ '4-4-1-1':'影锋接应灵活；禁区人数偏少；适合二点反击。',
+ '4-3-1-2':'菱形中场易传切；边路依赖边后卫；适合中路渗透。',
+ '4-1-3-2':'双前锋牵制；单后腰易受压；适合前场围抢。',
+ '4-2-2-2':'双前腰占住肋部；边路空当较大；适合纵向快攻。',
+ '4-5-1':'中场密度高；前锋支援少；适合压缩空间。',
+ '4-2-4':'禁区抢点多；中场人数少；适合末段追分。',
+ '3-5-2':'中路人数多；翼卫身后有空间；适合争夺中场。',
+ '3-2-4-1':'两线间接应充足；外侧中卫压力大；适合阵地进攻。',
+ '3-4-3':'三前锋压迫强；翼卫消耗大；适合边路强攻。',
+ '3-4-2-1':'双前腰接应多；两边回收较慢；适合肋部渗透。',
+ '3-4-1-2':'双锋与前腰连线短；弱侧易失守；适合快速直塞。',
+ '5-4-1':'禁区防守密集；反击出口有限；适合低位守领先。',
+ '5-3-2':'三中卫保护纵深；边路接应少；适合双锋反击。',
+ '5-2-3':'保留三个反击点；中场易被围抢；适合抢断后打身后。'
+};
+function shapeMenu(el,away){
+  for(const n of away?['5','4','3']:['4','3','5']){
+    const group=document.createElement('optgroup');
+    group.label=({'4':'四后卫','3':'三后卫','5':'五后卫'})[n];
+    const names=Object.keys(FORMATIONS).filter(code=>code.startsWith(n));
+    if(away&&n==='4')names.unshift(...['4-5-1','4-4-2'].map(name=>names.splice(names.indexOf(name),1)[0]));
+    for(const code of names)group.append(new Option(code,code));
+    el.append(group);
+  }
+}
+function setShape(el,code){
+  for(const opt of el.querySelectorAll('[data-special]'))if(opt.value!==code)opt.remove();
+  if(code&&![...el.options].some(o=>o.value===code)){
+    const opt=new Option(code,code);opt.dataset.special='1';el.append(opt);
+  }
+  el.value=code;
+}
 var PHASE_NOTES = {
   'in': '有球进攻：边后卫压上贴边、双中卫拉开、后腰留守出球，边锋贴边拉开宽度，前场形成 3-2-5 / 2-3-5 压上结构。',
   out: '无球防守：全队退回 4-4-2 / 4-2-3-1 中位防守，边锋回收成边前卫，前腰贴近中锋做第一道逼抢，纵向距离压缩。'
@@ -3707,6 +3770,7 @@ function boardFromPreset(preset) {
   };
   return {
     formation: preset.formation, oppFormation: preset.opponentFormation,
+    oppName:preset.opponentName,
     players: players, opponents: opponents,
     showOpponents: true, simpleOpponents: true, phase: 'in', ballH: 0,
     phasePositions: computePhasePos(players, opponents, preset),
@@ -3719,6 +3783,7 @@ function blankBoard() {
   var opponents = playersFromSlots(FORMATIONS['4-4-2'], true);
   return {
     formation: '4-3-3', oppFormation: '4-4-2', players: players, opponents: opponents,
+    oppName:'对方球队',
     showOpponents: true, simpleOpponents: true, phase: 'in', ballH: 0,
     phasePositions: computePhasePos(players, opponents, null),
     benchExtra: { city: [], opp: [] },
@@ -3819,12 +3884,13 @@ function buildChips() {
     el.setAttribute('aria-label', (team === 'city' ? '曼城 ' : '对手 ') + p.number + ' 号 ' + p.name);
     el.style.zIndex = isSel ? 30 : team === 'city' ? 20 : 10;
     var url = (!simple || isSel || ghost) ? avatarUrl(p.name, p.avatar) : null;
-    var shortName = p.name.trim().length <= 3 ? p.name.trim() : '';
+    var shortName = p.name.trim().split(/[ ·]/).at(-1).slice(0,3);
     var label = simple && !isSel ? shortName : p.name.trim();
     el.innerHTML = '<span class="disc">' +
       (url ? '<img src="' + esc(url) + '" alt="' + esc(p.name) + '头像" draggable="false" />' +
         '<span class="num">' + p.number + '</span>' : String(p.number)) +
-      '</span>' + (label ? '<span class="nm">' + esc(label) + '</span>' : '');
+      '</span>' + (label ? '<span class="nm" data-short="'+esc(shortName)+'">' + esc(label) + '</span>' : '');
+    el.title=p.name+' · '+p.role;
     if (!ghost) {
       el.addEventListener('pointerdown', function (e) { onChipDown(e, team, p.id); });
     } else {
@@ -3847,10 +3913,22 @@ function placeChips(animate) {
   var sig = chipSignature();
   if (sig !== lastChipSig) { buildChips(); lastChipSig = sig; }
   var trans = animate ? 'left .9s cubic-bezier(.22,1,.36,1), top .9s cubic-bezier(.22,1,.36,1)' : 'none';
+  // 仅分离显示位置，不改写玩家的存档、关键帧或预设坐标。
+  const occupied=[];
+  function separate(pt){
+    const wide=$('pitch').classList.contains('wide');
+    const clear=q=>occupied.every(o=>Math.abs(q.x-o.x)>(wide?14:12.8)||Math.abs(q.y-o.y)>(wide?10:10.4));
+    let best={x:clamp(pt.x,5,95),y:clamp(pt.y,5,94)};
+    if(!clear(best))search:for(let r=2;r<=44;r+=2)for(let j=0;j<16;j++){
+      const q={x:best.x+Math.cos(j*Math.PI/8)*r,y:best.y+Math.sin(j*Math.PI/8)*r*.68};
+      if(q.x>=5&&q.x<=95&&q.y>=5&&q.y<=94&&clear(q)){best=q;break search;}
+    }
+    occupied.push(best);return best;
+  }
   var place = function (p, team) {
     var el = chipEls[p.id];
     if (!el) return;
-    var spot = posOf(p, team);
+    var spot = separate(posOf(p, team));
     el.style.transition = (drag && drag.id === p.id) || state.replay || state.frameIndex !== null ? 'none' : trans;
     el.style.left = spot.x + '%';
     el.style.top = spot.y + '%';
@@ -3927,10 +4005,10 @@ var list = state.replay ? [] : frameDrawings || state.board.drawings[state.board
     var pts = d.points.map(function (p) {
       return (p.x / 100 * 68).toFixed(2) + ',' + (p.y / 100 * 105).toFixed(2);
     }).join(' ');
-    var color = DRAW_COLORS[d.kind] || '#fff';
+    var color = /^#[0-9a-f]{6}$/i.test(d.color)?d.color:DRAW_COLORS[d.kind] || '#fff';
     var dim = state.lineStep !== null && i > state.lineStep;
     var partial = state.lineStep !== null && i === state.lineStep && state.lineT !== undefined && state.lineT < 1;
-    var dash = d.kind === 'pass' ? 'stroke-dasharray="1.8 1.3"' : '';
+    var dash = (d.dashed??(d.kind==='pass')) ? 'stroke-dasharray="1.8 1.3"' : '';
     var style = '';
     if (partial) {
       var total = 0;
@@ -3941,7 +4019,8 @@ var list = state.replay ? [] : frameDrawings || state.board.drawings[state.board
       style = 'stroke-dasharray:' + total.toFixed(1) + ';stroke-dashoffset:' + (total * (1 - state.lineT)).toFixed(1);
       dash = '';
     }
-    html += '<polyline points="' + pts + '" fill="none" stroke="' + color + '" stroke-width="0.62" ' +
+    if(d.label)html+='<text x="'+(d.points[0].x*.68)+'" y="'+(d.points[0].y*1.05)+'" fill="'+color+'" font-size="2.6">'+esc(d.label)+'</text>';
+    html += '<polyline points="' + pts + '" fill="'+(d.area?color:'none')+'" fill-opacity=".25" stroke="' + color + '" stroke-width="'+clamp(+d.width||.62,.25,2)+'" ' +
       'stroke-linecap="round" stroke-linejoin="round" ' + dash + ' style="' + style + '" opacity="' + (dim ? 0.12 : 0.95) + '"/>';
     if (d.kind !== 'free' && !partial) {
       html += '<path d="' + arrowHead(d.points) + '" fill="none" stroke="' + color + '" stroke-width="0.62" ' +
@@ -4044,7 +4123,7 @@ function renderRosters() {
   var opp = $('oppRoster'); opp.innerHTML = '';
   state.board.opponents.forEach(function (p) { opp.appendChild(rosterRow(p, 'opp')); });
   var p = preset();
-  $('oppRosterTitle').textContent = (p ? p.opponentName : '对手') + '首发名单';
+  $('oppRosterTitle').textContent = (state.board.oppName||'对方球队') + '首发名单';
 }
 
 function findPlayer(team, id) {
@@ -4085,7 +4164,7 @@ function renderEditor() {
   body.innerHTML =
     '<div class="row" style="margin-bottom:10px">' +
     (url ? '<img src="' + esc(url) + '" alt="' + esc(p.name) + '头像" style="width:52px;height:52px;border-radius:50%;object-fit:cover;object-position:top" />' : '') +
-    '<strong style="font-size:16px">' + (sel.team === 'city' ? '曼城' : '对手') + ' · ' + esc(p.name) + '</strong>' +
+    '<strong style="font-size:16px">' + (sel.team === 'city' ? '曼城' : esc(state.board.oppName||'对方球队')) + ' · ' + esc(p.name) + '</strong>' +
     (p.rating ? '<span class="rating">评分 ' + Number(p.rating).toFixed(1) + '</span>' : '') + '</div>' +
     '<div class="grid2">' +
     '<label class="fld">名字<input type="text" id="edName" value="' + esc(p.name) + '" /></label>' +
@@ -4229,8 +4308,8 @@ function syncControls() {
   var p = preset();
   var note = p ? (b.phase === 'in' ? p.phaseInNote : p.phaseOutNote) : null;
   $('phaseNote').textContent = note || PHASE_NOTES[b.phase];
-  $('formationSel').value = FORMATIONS[b.formation] ? b.formation : '4-3-3';
-  $('oppFormationSel').value = FORMATIONS[b.oppFormation] ? b.oppFormation : '4-4-2';
+  setShape($('formationSel'),b.formation);
+  setShape($('oppFormationSel'),b.oppFormation);
   $('showOpp').checked = !!b.showOpponents;
   $('simpleOpp').checked = !!b.simpleOpponents;
   document.querySelectorAll('#modeRow button').forEach(function (btn) {
@@ -4425,7 +4504,11 @@ function initPitchPointer() {
       drag = { type: 'erase' };
       eraseAt(p);
     } else {
-      var d = { id: uid(), kind: state.mode, points: [p] };
+      var d = { id: uid(), kind: state.mode, points: [p],width:+$('penWidth').value,
+        color:$('penSide').value==='opp'? '#ff897d':$('penColor').value,
+        area:state.mode==='free'&&$('paintArea').checked,label:$('penText').value.trim() };
+      if($('penDash').value!=='auto')d.dashed=$('penDash').value==='dash';
+      $('penText').value='';
       state.board.drawings[state.board.phase].push(d);
       drag = { type: 'draw', id: d.id };
       drawLines();
@@ -4511,7 +4594,7 @@ state.replayPlaying = true;
   lastChipSig = '';
   renderReplayBar();
   placeChips(false); drawLines();
-  $('pitch').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if(!document.body.classList.contains('filmView'))$('pitch').scrollIntoView({ behavior: 'smooth', block: 'center' });
   ensureLoop();
 }
 function stopReplay() {
@@ -4526,19 +4609,26 @@ function renderReplayBar() {
   if (!state.replay) { bar.innerHTML = ''; return; }
   var rf = replayFrame();
   bar.innerHTML = '<div class="replaybar">' +
-    '<div class="row spread"><strong>进球回放 · ' + esc(state.replay.title) + '</strong>' +
+    '<div class="row spread"><strong>' + esc(state.replay.title) + (state.replay.goal?.ownGoal?' · 乌龙 OG':'') + '</strong>' +
     '<span class="muted">球在' + heightLabel(rf.h) + '</span></div>' +
     '<p class="cap">' + esc(rf.caption) + '</p>' +
-    '<input type="range" id="replayRange" min="0" max="' + state.replay.total + '" step="10" value="' +
+    '<datalist id="keySteps">'+state.replay.steps.map((_,i)=>'<option value="'+stepStartTime(state.replay,i)+'"></option>').join('')+'</datalist>'+
+    '<input type="range" list="keySteps" id="replayRange" min="0" max="' + state.replay.total + '" step="10" value="' +
     Math.round(state.replayTime) + '" aria-label="回放进度" />' +
     '<div class="row">' +
     '<button type="button" class="btn primary" id="replayPlay">' + (state.replayPlaying ? '暂停' : '播放') + '</button>' +
-    '<button type="button" class="btn" id="replayPrev">上一步</button>' +
-    '<button type="button" class="btn" id="replayNext">下一步</button>' +
+    '<button type="button" class="btn" id="replayPrev" title="上一关键帧">上一步</button>' +
+    '<button type="button" class="btn" id="replayNext" title="下一关键帧">下一步</button>' +
+    '<select id="replaySpeed" aria-label="播放速度"><option value=".5">0.5×</option><option value="1">1×</option><option value="2">2×</option></select>'+
+    '<label><input type="checkbox" id="repeatGoal">循环</label>'+
     '<button type="button" class="btn" id="replayRestart">重播</button>' +
     '<button type="button" class="btn danger" id="replayExit">退出回放</button>' +
     '<span class="muted">第 ' + (rf.stepIndex + 1) + ' / ' + state.replay.steps.length + ' 步</span>' +
     '</div></div>';
+  $('replaySpeed').selectedIndex=([.5,1,2]).indexOf(state.speed||1);
+  $('replaySpeed').onchange=e=>state.speed=+e.target.value;
+  $('repeatGoal').checked=!!state.repeatGoal;
+  $('repeatGoal').onchange=e=>state.repeatGoal=e.target.checked;
   $('replayPlay').addEventListener('click', function () {
     if (state.replayTime >= state.replay.total - 10) state.replayTime = 0;
     state.replayPlaying = !state.replayPlaying;
@@ -4564,6 +4654,7 @@ function renderReplayBar() {
   $('replayRange').addEventListener('input', function (e) {
     state.replayTime = parseFloat(e.target.value);
     state.replayPlaying = false;
+    $('replayPlay').textContent='播放';
     placeChips(false); drawLines();
     var cap = bar.querySelector('.cap');
     var rf2 = replayFrame();
@@ -4641,7 +4732,8 @@ function ensureLoop() {
     var active = false;
     if (state.replay && state.replayPlaying) {
       active = true;
-      state.replayTime += dt;
+      state.replayTime += dt*(state.speed||1);
+      if(state.repeatGoal&&state.replayTime>=state.replay.total)state.replayTime=0;
       if (state.replayTime >= state.replay.total) {
         state.replayTime = state.replay.total;
         state.replayPlaying = false;
@@ -4651,13 +4743,18 @@ function ensureLoop() {
         if (range) range.value = String(Math.round(state.replayTime));
         var rf = replayFrame();
         var cap = document.querySelector('#replayBar .cap');
-        if (cap && cap.textContent !== rf.caption) renderReplayBar();
+        if(cap)cap.textContent=rf.caption;
+        const labels=document.querySelectorAll('#replayBar .muted');
+        if(labels.length===2){
+          labels[0].textContent='球在'+heightLabel(rf.h);
+          labels[1].textContent=`第 ${rf.stepIndex+1} / ${state.replay.steps.length} 步`;
+        }
       }
       placeChips(false); drawLines();
     }
     if (state.framePlaying && state.frameIndex !== null) {
       active = true;
-      state.frameT = (state.frameT || 0) + dt / 1400;
+      state.frameT = (state.frameT || 0) + dt / frameDuration(state.frameIndex);
       if (state.frameT >= 1) {
         state.frameT = 0;
         state.frameIndex += 1;
@@ -4730,6 +4827,7 @@ function squadPool(team) {
   };
   var bp = benchPreset();
   if (bp) addMatchday(bp, false);
+  else if (team === 'city' && state.board.pool)state.board.pool.forEach(add);
   else if (team === 'city') {
     PRESETS.forEach(function (p) {
       if (p.category === 'recent' || p.category === 'next') addMatchday(p, true);
@@ -4778,6 +4876,9 @@ function doSwap(team, entry, targetId) {
   list.forEach(function (p, i) { if (p.id === targetId) idx = i; });
   if (idx < 0) return;
   var out = list[idx];
+  const changes=state.board.substitutions||={city:0,opp:0};
+  if(preset()&&!preset().predicted&&changes[team]>=5&&!confirm('已换五人，继续按自由推演换人？'))return;
+  changes[team]++;
   list[idx] = {
     id: out.id, name: entry.name, number: entry.number, role: out.role, baseRole: entry.role || out.baseRole || out.role,
     x: out.x, y: out.y, avatar: entry.avatar,
@@ -4787,13 +4888,16 @@ function doSwap(team, entry, targetId) {
   state.selected = null;
   state.pendingSub = null;
   refreshAll(false);
-  notice('换人完成：' + entry.number + '号' + entry.name + ' 上场，' + out.name + ' 下场去替补席');
+  notice('换人完成：' + entry.name + ' 换下 ' + out.name + (benchGroup(entry.role)!==benchGroup(out.role)?' · 非惯用位置':''));
 }
 function takeOffToBench(team, id) {
   var list = team === 'city' ? state.board.players : state.board.opponents;
   var target = findPlayer(team, id);
   if (!target) return;
-  if(list.length<=11)lineup.reserve(state.board,team,target);
+  if(list.length<=11){
+    state.selected={team,id};state.pendingSub=null;state.benchTeam=team;
+    renderBench();studio.openBench(team);return;
+  }
   state.pendingSub=null; state.benchTeam=team;
     var next = list.filter(function (p) { return p.id !== id; });
   if (team === 'city') state.board.players = next; else state.board.opponents = next;
@@ -4881,7 +4985,7 @@ function renderBench() {
     ((state.pendingSub || (state.selected && state.selected.team === team)) ? ' pending' : '');
   $('benchTitle').textContent = bp ? '本场替补席' : '替补席 · 自由摆阵';
   $('benchCityTab').textContent = '曼城替补 ' + benchCity.length;
-  $('benchOppTab').textContent = (bp ? bp.opponentName : '对手') + '替补 ' + benchOpp.length;
+  $('benchOppTab').textContent = (state.board.oppName||'对方球队') + '替补 ' + benchOpp.length;
   $('benchCityTab').setAttribute('aria-pressed', String(team === 'city'));
   $('benchOppTab').setAttribute('aria-pressed', String(team === 'opp'));
   $('benchMeta').textContent='场上 '+pitchCount+' 人'+(bp?' · '+bp.title:'');
@@ -5050,18 +5154,26 @@ function renderSquad() {
 function renderTemplates() {
   var grid = $('tplGrid');
   if (!grid) return;
+  if(!$('findTemplate')){
+    grid.insertAdjacentHTML('beforebegin','<div class="row"><input id="findTemplate" type="search" placeholder="搜索战术或阵型"><select id="templateKind" aria-label="模板分类"><option value="">全部模板</option><option value="in">有球</option><option value="out">无球</option></select></div>');
+    $('findTemplate').oninput=renderTemplates;$('templateKind').onchange=renderTemplates;
+  }
   grid.innerHTML = '';
   TACTIC_TEMPLATES.forEach(function (tpl) {
+    if($('templateKind').value&&tpl.phase!==$('templateKind').value)return;
+    if(!(tpl.name+tpl.formation+tpl.tagline).includes($('findTemplate').value.trim()))return;
     var b = document.createElement('button');
     b.type = 'button'; b.className = 'tpl';
     b.setAttribute('aria-pressed', String(state.activeTemplateId === tpl.id));
     b.setAttribute('aria-label', '应用战术模板 ' + tpl.name + '，' + tpl.tagline);
-    b.innerHTML = '<span class="tn"><span>' + esc(tpl.name) + '</span>' +
+    b.innerHTML = '<svg width="54" height="76" viewBox="0 0 68 105" aria-hidden="true" style="background:#176448;border-radius:3px"><path stroke="#82c2ab" d="M0 52H68"/>'+
+      tpl.city.map(s=>`<circle cx="${s.x*.68}" cy="${s.y*1.05}" r="3.5" fill="#bcf0ff"/>`).join('')+'</svg><span class="tn"><span>' + esc(tpl.name) + '</span>' +
       '<span class="tf">' + esc(tpl.formation) + '</span></span>' +
       '<span class="tt">' + esc(tpl.tagline) + '</span>';
 b.addEventListener('click', function () { studio.apply(tpl); });
     grid.appendChild(b);
   });
+  if(!grid.children.length)grid.textContent='没有匹配的模板';
   var detail = $('tplDetail');
   var active = null;
   TACTIC_TEMPLATES.forEach(function (t) { if (t.id === state.activeTemplateId) active = t; });
@@ -5488,6 +5600,7 @@ var exporting = false;
 var videoProgress = null;
 var videoCancel = false;
 function boardTitle() {
+  if(!preset())return '曼城 vs '+(state.board.oppName||'对方球队')+' '+state.board.formation;
   var p = preset();
   if (state.activeTemplateId) {
     var tpl = null;
@@ -5514,9 +5627,16 @@ function loadAvatarImgs() {
     });
   return Promise.all(jobs).then(function () { return imgs; });
 }
+function frameDuration(i){return clamp(Number(state.frames[i]?.duration)||1400,300,10000);}
+function outputSize(canvas){
+  const scale=Number($('resolution').value)||1;
+  canvas.width=(studio.wide()?1260:816)*scale;canvas.height=(studio.wide()?816:1260)*scale;
+}
 function drawScene(g, scene, avatarImgs) {
     var W = 816, H = 1260;
-    if (g.canvas.width>g.canvas.height) g.setTransform(0,1,-1,0,H,0);
+    const scale=Math.max(g.canvas.width,g.canvas.height)/H;
+    if (g.canvas.width>g.canvas.height) g.setTransform(0,scale,-scale,0,H*scale,0);
+    else g.setTransform(scale,0,0,scale,0,0);
   var X = function (x) { return x / 100 * W; };
   var Y = function (y) { return y / 100 * H; };
 for (var i = 0; i < 12; i++) {
@@ -5539,12 +5659,14 @@ for (var i = 0; i < 12; i++) {
 studio.overlay(g, scene);
     scene.drawings.forEach(function (d) {
     if (d.points.length < 2) return;
-    g.strokeStyle = DRAW_COLORS[d.kind] || '#fff';
-    g.fillStyle = DRAW_COLORS[d.kind] || '#fff';
-    g.lineWidth = 6; g.lineCap = 'round'; g.lineJoin = 'round';
-    g.setLineDash(d.kind === 'pass' ? [16, 12] : []);
+    g.strokeStyle = d.color||DRAW_COLORS[d.kind] || '#fff';
+    g.fillStyle = g.strokeStyle;
+    g.lineWidth = 12*clamp(+d.width||.62,.25,2); g.lineCap = 'round'; g.lineJoin = 'round';
+    g.setLineDash((d.dashed??(d.kind==='pass')) ? [16, 12] : []);
     g.beginPath();
     d.points.forEach(function (p, k) { k ? g.lineTo(X(p.x), Y(p.y)) : g.moveTo(X(p.x), Y(p.y)); });
+    if(d.area){g.globalAlpha=.25;g.fill();g.globalAlpha=1;}
+    if(d.label){g.font='bold 28px sans-serif';g.fillText(d.label,X(d.points[0].x),Y(d.points[0].y));}
     g.stroke();
     g.setLineDash([]);
     if (d.kind !== 'free') {
@@ -5608,7 +5730,7 @@ g.lineWidth = 3; g.strokeStyle = team === 'opp' ? '#ff9e8a' : '#fff'; g.stroke()
     }
 g.restore(); };
   if (state.board.showOpponents) {
-    scene.opp.forEach(function (s) { drawPlayer(s.p, s.spot, '#293442', '#ffffff', 'opp'); });
+    scene.opp.forEach(function (s) { drawPlayer(s.p, s.spot, state.board.oppColor||'#a22b43', '#ffffff', 'opp'); });
   }
   scene.city.forEach(function (s) { drawPlayer(s.p, s.spot, '#6cabdd', '#0b1d33', 'city'); });
   var h = scene.ballH;
@@ -5629,6 +5751,7 @@ g.restore(); };
     if (k === 0) g.moveTo(px, py); else g.lineTo(px, py);
   }
   g.closePath(); g.fillStyle = '#0b1d33'; g.fill();
+  scene.caption=[$('exportTitle').value.trim()||scene.caption||boardTitle(),$('watermark').value.trim()].filter(Boolean).join(' · ');
   if (scene.caption) {
 g.save();
       if (g.canvas.width>g.canvas.height) {g.rotate(-Math.PI/2);g.translate(-H,0);}
@@ -5639,7 +5762,7 @@ g.save();
     if (g.roundRect) g.roundRect(20, 20, cw, 52, 26); else g.rect(20, 20, cw, 52);
     g.fill();
     g.fillStyle = '#fff'; g.textAlign = 'left'; g.textBaseline = 'middle';
-    g.fillText(scene.caption, 40, 47); g.restore();
+    g.fillText(scene.caption, 40, 47,Math.min(1170,Math.max(700,g.canvas.width/scale-80))); g.restore();
   }
 }
 function currentScene() {
@@ -5683,9 +5806,7 @@ function showExportPreview(url, filename, blob, kind) {
   });
   $('exportClose').addEventListener('click', closeExportPreview);
   $('exportSave').addEventListener('click', function () {
-    notice(kind === 'video'
-      ? '正在保存视频，没反应就点「分享视频」存到相册'
-      : '正在保存，没反应就长按上面的图片保存');
+    notice('已开始下载 · '+filename);
   });
   $('exportShare').addEventListener('click', shareExport);
 }
@@ -5725,7 +5846,7 @@ function exportPng() {
   exporting = true;
   notice('正在生成图片…');
   var canvas = document.createElement('canvas');
-  canvas.width = studio.wide() ? 1260 : 816; canvas.height = studio.wide() ? 816 : 1260;
+  outputSize(canvas);
   var g = canvas.getContext('2d');
   loadAvatarImgs().then(function (imgs) {
     drawScene(g, currentScene(), imgs);
@@ -5792,7 +5913,7 @@ function exportVideo() {
     }
     var segments = [{ dur: 700, from: keys[0], to: keys[0] }];
     for (var i = 0; i + 1 < keys.length; i++) {
-      segments.push({ dur: 1400, from: keys[i], to: keys[i + 1] });
+      segments.push({ dur: frameDuration(i), from: keys[i], to: keys[i + 1] });
     }
     segments.push({ dur: 1000, from: keys[keys.length - 1], to: keys[keys.length - 1] });
     var total = segments.reduce(function (s, seg) { return s + seg.dur; }, 0);
@@ -5822,7 +5943,7 @@ function exportVideo() {
       };
     };
     var canvas = document.createElement('canvas');
-    canvas.width = studio.wide() ? 1260 : 816; canvas.height = studio.wide() ? 816 : 1260;
+    outputSize(canvas);
     var g = canvas.getContext('2d');
     var recordOnce = function (mime) {
       drawScene(g, sceneAt(0), avatarImgs);
@@ -5880,15 +6001,19 @@ var payload = studio.payload();
 
 
 
-  download('曼城战术方案.json', new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
-  notice('方案已导出，拷到别的电脑用「导入方案 JSON」打开');
+  const filename=boardTitle().replace(/[\\/:*?"<>|]/g,'-')+'.json';
+  if(!confirm(`${filename}\n曼城 ${payload.board.formation} · ${payload.board.oppName} ${payload.board.oppFormation}\n${payload.frames.length} 帧 · JSON 战术文件\n确认导出？`))return;
+  download(filename, new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
+  notice('已导出 · '+filename);
 }
 function importJson(file) {
+  if(file.size>4000000)return notice('文件过大，未替换当前方案');
+  if(!confirm(`导入 ${file.name} 并替换当前方案？`))return;
   var reader = new FileReader();
   reader.onload = function () {
     try {
       var data = JSON.parse(String(reader.result));
-studio.restore(data); notice('方案导入成功');
+studio.restore(data);studio.persist();notice('方案导入成功');
 
 
 
@@ -5912,10 +6037,7 @@ studio.restore(data); notice('方案导入成功');
 /* ---------- init ---------- */
 function init() {
   var fSel = $('formationSel'), oSel = $('oppFormationSel');
-  FORMATION_NAMES.forEach(function (name) {
-    fSel.appendChild(new Option(name, name));
-    oSel.appendChild(new Option(name, name));
-  });
+  shapeMenu(fSel,false);shapeMenu(oSel,true);
   var modeRow = $('modeRow');
   MODES.forEach(function (m) {
     var b = document.createElement('button');
@@ -6432,6 +6554,81 @@ input[type=range]{accent-color:var(--accent);min-height:16px;cursor:pointer;disp
 }
 
 </style>
+<style>
+:root{color-scheme:dark;--bg:#0b131c;--text:#e4edf7;--muted:#9db2c6;--surface:#121f2c;--surface2:#1b2c3d;--border:#293e50;--accent:#79c9fa;--sky-deep:#85ceff}
+body,main#studio,.workspace,#field{background:var(--bg);color:var(--text)}
+#studio>header,#leftSide,#rightSide,#drawer,#studio .panel,#studio .settings,#studio .sideTitle,
+.replaybar,#modeRow,#tools,#timeline,#studio .lineup,#studio #scheme,#benchBody,#stageRow,
+#studio .seg,#studio .goal,#studio .preset,#studio .tpl,#studio .tpl-card,#studio #topTools{background:var(--surface);color:var(--text);border-color:var(--border)}
+#studio .brand{display:none}
+#studio header nav{border:none;margin:0;padding:0}
+#studio :is(.tool,.seg button,.option,.btn,.fld,.tn,.duel,#fixtureBrief,.lineup strong,.lineup b,.mode,.tpl strong),
+.replaybar :is(button,select,label,.cap){color:var(--text)}
+#studio :is(.btn,.mode,input:not([type=range]),select,.seg button,#stageTabs,#switchPhase .seg,#clubTabs,.tpl,.preset,.goal,.option,.lineup:hover),
+.replaybar :is(button,select){background:var(--surface2);border-color:var(--border);color:var(--text)}
+#studio button:is([aria-pressed=true],.primary,:hover:not(:disabled)),#studio #shareBox .tool,#studio #fixtureActions button,.replaybar .primary{background:#204969;color:#c4eaff}
+#studio input[type=range],#studio input[type=checkbox],.replaybar input{accent-color:var(--accent)}
+#studio #saveStatus{font-size:11px;color:#85d9bc}
+#studio #rivalEdit,#shapeNote{display:block;margin:0 14px 10px;font-size:12px;color:var(--muted);line-height:1.6}
+#rivalEdit div{display:flex;gap:6px;margin-top:5px}
+#rivalEdit input{min-width:0;width:100%;height:32px;padding:4px;border-radius:5px}
+#rivalEdit #oppColor{width:55px}
+#studio #clubTabs button,#teams span{overflow-wrap:anywhere;white-space:normal;height:auto}
+#teams{flex-wrap:wrap;gap:5px 12px}
+#pitch .chip.opp .disc,#pitch .chip.opp .num{background:var(--awayKit,#a22b43);border-color:#ffced2}
+#pitch .chip.simple .nm,#playArea.film #pitch .chip .nm,.tiny #pitch .chip .nm{display:block;font-size:0;max-width:none;padding:0 2px}
+#pitch .chip.simple .nm:after,#playArea.film #pitch .chip .nm:after,.tiny #pitch .chip .nm:after{content:attr(data-short);font-size:10px;line-height:1.2}
+#pitch .chip.opp{z-index:10!important}
+#pitch #ball{opacity:.49}
+#studio button:is(#tourStart,#addFrame,#tourStart.unseen){color:#a2dbff;background:#203d57}
+#studio button#files{color:#09243e}
+#studio #nameScheme:after{content:none}
+#studio #stageRow button[aria-pressed=true],#studio #clubTabs button[aria-pressed=true],#studio #switchPhase button[aria-pressed=true]{background:#295b7e;color:white}
+#studio #leftSide #bench{position:sticky;bottom:0;background:#203c54;color:#e5f5ff}
+#studio input[role=switch]:checked{background-color:#2595cc}
+#studio .lineup strong{white-space:normal;overflow-wrap:anywhere}
+#studio .settings label{color:var(--text)}
+#studio .controls-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:12px 0}
+#studio .controls-grid :is(select,input:not([type=checkbox])){max-width:100%;width:100%;min-width:0}
+#goalFx .goalStrip{top:9%;left:auto;right:3%;transform:none;animation:none;font-size:11px;max-width:75%;opacity:.9}
+#goalFx .goalStrip strong,#goalFx .goalStrip b{font-size:13px;padding:6px}
+#goalFx[data-team=city] .goalStrip{top:auto;bottom:8%}
+.filmView{height:100dvh;display:flex;flex-direction:column;background:#0b141b}
+.filmView #replayBar{flex:none;max-height:40%}
+.filmView #replayExit{display:none}
+.filmView .replaybar{padding:9px 12px}
+.replaybar .row{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+.replaybar .row label{display:flex;gap:4px;align-items:center}
+.replaybar #replaySpeed{width:auto;min-height:30px}
+.replaybar #replayRange{width:100%;display:block;margin:4px 0}
+#drawerBody{overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:thin}
+#studio #drawer{max-width:min(92%,520px)}
+#studio #drawerBody :is(input,select,button){touch-action:manipulation}
+#studio #drawerBody .tpl{display:block;text-align:left;width:100%}
+#studio #drawerBody .tpl svg{float:right;margin:0 0 4px 10px}
+.studio-feedback{position:fixed;z-index:200;bottom:10px;left:50%;transform:translateX(-50%);padding:9px 14px;border-radius:6px;background:#17334b;color:white;font-size:13px;max-width:92%;pointer-events:none}
+@media(max-width:650px){
+  #studio header{padding:0 6px;gap:3px}
+  #studio header .tool{min-width:29px;padding:0 4px}
+  #studio header #files span,#studio header #tourStart span{display:none}
+  #studio header .edits{gap:2px}
+  #studio #teams{font-size:11px}
+  #studio #teams #boardName{display:none}
+  #studio #drawer{top:auto;height:min(68dvh,520px);width:100%;max-width:none;border-radius:8px 8px 0 0}
+  #studio #drawerBody #rosterBody,#studio #drawerBody #controlBody{height:auto;overflow:visible}
+  #studio #stageTabs{grid-template-columns:repeat(6,minmax(0,1fr))}
+  #studio #stageTabs button{font-size:11px}
+  #studio #stageRow .tool{width:auto;min-width:max-content;white-space:nowrap}
+  #studio #stageRow .tool span{display:none}
+  #studio #nameScheme:after{content:'另存'}
+  #pitch .chip .nm{display:block;font-size:0;max-width:none;padding:0 2px}
+  #pitch .chip .nm:after{content:attr(data-short);font-size:9px;line-height:1.25}
+  .replaybar .spread,.replaybar .cap{font-size:12px}
+  .replaybar .row .muted{display:none}
+  .replaybar .row{gap:3px}
+  .replaybar .btn{padding:4px;font-size:11px}
+}
+</style>
 <script type="application/json" id="sharedData"></script>
 <script>
 const matchFeed={"archive":{"newcastle-2026":"2026-12-26","hull-2026":"2026-12-19","chelsea-2026":"2026-12-12","barcelona-2026":"2026-12-08","inter-2023":"2023-06-10","madrid-2023":"2023-05-17","qpr-2012":"2012-05-13"},"results":[{"id":"match-2026-12-15","date":"2026-12-15","category":"recent","title":"曼城 vs 布拉德福德城","score":"5 - 0","kickoffBeijing":"2026-12-16 04:00","meta":"2026-12-15 · 英联杯 1/4 决赛 · 伊蒂哈德球场","opponentName":"布拉德福德城","manager":"恩佐·马雷斯卡","formation":"4-2-3-1","opponentFormation":"3-4-3","players":[{"name":"鲁利","number":28,"role":"门将","x":50,"y":92},{"name":"努内斯","number":27,"role":"右后卫","x":88,"y":66},{"name":"迪亚斯","number":3,"role":"右中卫","x":67,"y":78},{"name":"雷斯","number":22,"role":"左中卫","x":33,"y":78},{"name":"奥赖利","number":33,"role":"左后卫","x":12,"y":66,"goals":1},{"name":"刘易斯","number":82,"role":"右后腰","x":63,"y":57,"goals":1,"assists":1},{"name":"布阿迪","number":32,"role":"左后腰","x":37,"y":57},{"name":"阿兰","number":37,"role":"右前卫","x":85,"y":38},{"name":"谢尔基","number":10,"role":"前腰","x":50,"y":36,"assists":3,"goals":1},{"name":"塞梅尼奥","number":42,"role":"左前卫","x":15,"y":38},{"name":"福登","number":47,"role":"中锋","x":50,"y":20}],"opponents":[{"name":"麦克拉肯","number":21,"role":"门将","x":50,"y":8},{"name":"彭宁顿","number":28,"role":"右中卫","x":26,"y":23},{"name":"鲍德温","number":15,"role":"中卫","x":50,"y":18},{"name":"吉莱斯皮","number":5,"role":"左中卫","x":74,"y":23},{"name":"纽维尔","number":7,"role":"右翼卫","x":9,"y":45},{"name":"康诺利","number":6,"role":"右中场","x":37,"y":46},{"name":"菲利普斯","number":8,"role":"左中场","x":63,"y":46},{"name":"图雷","number":3,"role":"左翼卫","x":91,"y":45},{"name":"杰克逊","number":19,"role":"右边锋","x":16,"y":70},{"name":"比斯利","number":9,"role":"中锋","x":50,"y":77},{"name":"斯旺","number":24,"role":"左边锋","x":84,"y":70}],"goals":[{"minute":"3'","team":"city","scorer":"奥赖利","assist":"谢尔基","score":"1 - 0","script":[{"caption":"谢尔基主罚角球","ball":[4,2],"h":0,"arc":0.9,"actors":{"谢尔基":[5,3],"奥赖利":[43,14],"麦克拉肯":[50,5]}},{"caption":"角球落向门前","ball":[29,7],"h":0.86,"arc":0.8,"actors":{"奥赖利":[47,10]}},{"caption":"奥赖利门前抢点","ball":[48,8],"h":0.46,"arc":0.39,"actors":{"奥赖利":[48,9]}},{"caption":"曼城率先破门","ball":[55,1],"h":0.26,"arc":0,"actors":{"麦克拉肯":[53,4]}}]},{"minute":"33'","team":"city","scorer":"刘易斯","assist":"谢尔基","score":"2 - 0","script":[{"caption":"谢尔基在禁区内逼抢","ball":[64,13],"h":0,"arc":0,"actors":{"谢尔基":[66,15],"刘易斯":[54,24],"麦克拉肯":[50,5]}},{"caption":"夺回球权后交给刘易斯","ball":[62,14],"h":0,"arc":0.04,"actors":{"谢尔基":[62,15],"刘易斯":[53,18]}},{"caption":"刘易斯迎球低射","ball":[52,15],"h":0,"arc":0.13,"actors":{"刘易斯":[52,16]}},{"caption":"皮球钻入底角","ball":[44,1],"h":0.06,"arc":0,"actors":{"麦克拉肯":[46,4]}}]},{"minute":"47'","team":"city","scorer":"艾特-努里","assist":"谢尔基","score":"3 - 0","script":[{"caption":"谢尔基观察左路","ball":[39,33],"h":0,"arc":0.08,"actors":{"谢尔基":[40,34],"艾特-努里":[23,25],"麦克拉肯":[50,5]}},{"caption":"短传找到左侧空当","ball":[30,22],"h":0,"arc":0,"actors":{"艾特-努里":[29,21]}},{"caption":"刚刚替补登场的艾特-努里起脚","ball":[34,15],"h":0,"arc":0.28,"actors":{"艾特-努里":[33,16]}},{"caption":"艾特-努里打进曼城生涯首球","ball":[55,1],"h":0.19,"arc":0,"actors":{"麦克拉肯":[53,4]}}]},{"minute":"51'","team":"city","scorer":"谢尔基","assist":"刘易斯","score":"4 - 0","script":[{"caption":"刘易斯向禁区前沿送球","ball":[66,27],"h":0,"arc":0.05,"actors":{"刘易斯":[66,28],"谢尔基":[44,25],"麦克拉肯":[50,5]}},{"caption":"谢尔基在禁区外接球","ball":[46,22],"h":0,"arc":0.04,"actors":{"谢尔基":[46,23]}},{"caption":"起脚兜出弧线","ball":[48,20],"h":0.1,"arc":0.98,"actors":{"谢尔基":[48,21]}},{"caption":"弧线球飞入上角","ball":[56,1],"h":0.89,"arc":0,"actors":{"麦克拉肯":[54,4]}}]},{"minute":"53'","team":"city","scorer":"吉莱斯皮（乌龙）","desc":"塞梅尼奥射门折射入网","score":"5 - 0","script":[{"caption":"塞梅尼奥准备射门","ball":[60,22],"h":0,"arc":0.04,"actors":{"塞梅尼奥":[61,23],"吉莱斯皮":[55,12],"麦克拉肯":[50,5]}},{"caption":"射门遇到封堵","ball":[58,19],"h":0,"arc":0.22,"actors":{"塞梅尼奥":[58,20]}},{"caption":"球碰吉莱斯皮后折射","ball":[54,11],"h":0.17,"arc":0.44,"actors":{"吉莱斯皮":[54,11],"麦克拉肯":[48,5]}},{"caption":"比分定格在 5 比 0","ball":[56,1],"h":0.24,"arc":0,"actors":{"麦克拉肯":[47,4]}}]}],"note":"谢尔基助攻前三球，随后接刘易斯的传球自己破门。曼城在下半场开场后连进三球，晋级四强。","points":["彭宁顿开场不久被罚下，布拉德福德用普拉特换下斯旺，补回防线。","中场休息时艾特-努里换下布阿迪，第 47 分钟从左侧插上破门。","第 53 分钟塞梅尼奥的射门碰吉莱斯皮折射入网。曼城战报记给塞梅尼奥，这里按曼城比赛中心和 Sky Sports 记为吉莱斯皮乌龙。","阵型、跑位和球路均为战术示意。"],"sourceLabel":"比赛战报","sourceUrl":"https://www.mancity.com/news/mens/match-report-manchester-city-bradford-city-202627-carabao-cup-63932953","goalSourceLabel":"阵容与事件","goalSourceUrl":"https://www.skysports.com/football/manchester-city-vs-bradford-city/teams/9010647727141019232","matchUrl":"https://www.mancity.com/matchday/fixtures/mens/2026/efl-cup/man-city-v-bradford-15-dec-2026","bench":{"city":[["贝蒂内利",13,"门将"],["格伊",6,"后卫"],["恩迪亚耶",7,"前锋"],["多库",11,"边锋"],["艾特-努里",21,"左后卫","46'"],["胡桑诺夫",45,"后卫"],["麦卡杜",56,"边锋","81'"],["桑巴",75,"中场","81'"],["奥利弗",76,"中场","73'"]],"opp":[["道森",1,"门将"],["汉弗莱斯",11,"前锋"],["马修斯",14,"后卫","54'"],["普拉特",16,"中卫","9'"],["卡特赖特",20,"中场","54'"],["鲍威尔",25,"中场","72'"],["奥基夫",27,"翼卫","54'"],["伊比特森",29,"前锋"],["戈麦斯",43,"前锋"]]},"changes":[[2,"opp","彭宁顿"],[2,"opp","斯旺","普拉特"],[3,"city","布阿迪","艾特-努里"]]}],"next":{"id":"everton-next","revision":1,"kickoff":"2026-12-29T20:15+00:00","kickoffBeijing":"2026-12-30 04:15","category":"next","predicted":true,"title":"埃弗顿 vs 曼城","score":"预测","goals":[],"meta":"北京时间 2026-12-30 04:15 · 英超第18轮 · 希尔·迪金森球场","opponentName":"埃弗顿","formation":"4-2-3-1","opponentFormation":"4-2-3-1","manager":"恩佐·马雷斯卡","players":[{"name":"鲁利","number":28,"role":"门将","x":50,"y":92},{"name":"胡桑诺夫","number":45,"role":"右后卫","x":87,"y":75},{"name":"迪亚斯","number":3,"role":"右中卫","x":63,"y":80},{"name":"格伊","number":6,"role":"左中卫","x":37,"y":80},{"name":"格瓦迪奥尔","number":24,"role":"左后卫","x":13,"y":75},{"name":"安德森","number":5,"role":"右后腰","x":63,"y":61},{"name":"布阿迪","number":32,"role":"左后腰","x":37,"y":61},{"name":"恩迪亚耶","number":7,"role":"右前卫","x":84,"y":41},{"name":"谢尔基","number":10,"role":"前腰","x":50,"y":37},{"name":"多库","number":11,"role":"左前卫","x":16,"y":41},{"name":"哈兰德","number":9,"role":"中锋","x":50,"y":18}],"opponents":[{"name":"皮克福德","number":1,"role":"门将","x":50,"y":8},{"name":"勒尔","number":34,"role":"右后卫","x":13,"y":25},{"name":"塔尔科夫斯基","number":6,"role":"右中卫","x":37,"y":20},{"name":"布兰斯维特","number":4,"role":"左中卫","x":63,"y":20},{"name":"米科连科","number":16,"role":"左后卫","x":87,"y":25},{"name":"加纳","number":37,"role":"右后腰","x":37,"y":39},{"name":"哈克尼","number":30,"role":"左后腰","x":63,"y":39},{"name":"迪布林","number":20,"role":"右前卫","x":16,"y":59},{"name":"迪尤斯伯里-霍尔","number":8,"role":"前腰","x":50,"y":63},{"name":"乔治","number":19,"role":"左前卫","x":84,"y":59},{"name":"巴里","number":11,"role":"中锋","x":50,"y":82}],"bench":{"city":[["多纳鲁马",1,"门将"],["恩佐·费尔南德斯",17,"前腰"],["雷斯",22,"中卫"],["努内斯",27,"中场"],["奥赖利",33,"边后卫"],["阿兰",37,"前锋"],["塞梅尼奥",42,"右边锋"],["福登",47,"前腰"],["刘易斯",82,"边后卫"]],"opp":[["梅特兰-奈尔斯",2,"边后卫"],["基恩",5,"中卫"],["特拉弗斯",12,"门将"],["奥布莱恩",15,"中卫"],["布伦南·约翰逊",22,"边锋"],["阿尔卡拉斯",24,"前腰"],["汤姆·金",31,"门将"],["阿姆斯特朗",45,"中场"],["格雷厄姆",58,"前锋"]]},"note":"曼城连续客场，门将和前场可能轮换。按赛前报道推演双方首发及替补，非官方名单。","points":["鲁利可能轮换多纳鲁马，谢尔基担任前腰，恩迪亚耶和多库拉开宽度。","埃弗顿预计由加纳和哈克尼搭档中场，巴里出任单箭头。","战术推演：后场短传引压，丢球时优先封堵中路，限制巴里接应。"],"sourceUrl":"https://www.mancity.com/fixtures/mens","sourceLabel":"赛程","matchUrl":"https://www.sportsmole.co.uk/football/everton/title-race/preview/everton-vs-man-city-prediction-team-news-lineups_611903.html"}};
@@ -6588,19 +6785,65 @@ const sharedNode=document.getElementById('sharedData');
 const sharedCopy=sharedNode.textContent?JSON.parse(sharedNode.textContent):null;
 sharedNode.textContent='';
 const portableSource='<!doctype html>\n'+document.documentElement.outerHTML;
+const mode=new URLSearchParams(location.search).get('mode');
+const incoming=JSON.parse(window.frameElement?.dataset.feed||'{}');
+for(const [name,row] of Object.entries(incoming.ratings||{})){
+  if(Object.hasOwn(FM27_BY_NAME,name)&&row?.ca)Object.assign(FM27_BY_NAME[name],{ca:row.ca,pa:row.pa});
+}
+const oldIds={'401878732':'newcastle-2026','401879199':'hull-2026','401878742':'chelsea-2026',
+  '401915285':'barcelona-2026','401932185':'match-2026-12-15'};
+// 比赛日档案只补充脚本，不覆盖接口的名单、比分和比赛时间。
+for(const m of incoming.results||[]){
+  const old=[...PRESETS,...matchFeed.results].find(p=>p.id===oldIds[m.id.slice(5)]&&p.score===m.score);
+  if(old){
+    const alias=new Map();
+    for(const [side,key] of [['city','players'],['opp','opponents']]){
+      const people=[...m[key],...bench(m.bench[side])];
+      for(const p of [...old[key],...(BENCHES[old.id]?.[side]||bench(old.bench?.[side]||[]))]){
+        const person=people.find(q=>q.number===p.number);
+        if(person)alias.set(p.name,person.name);
+      }
+    }
+    m.goals.forEach((g,i)=>{
+      const saved=old.goals[i];
+      if(!saved||saved.score!==g.score||saved.team!==g.team)return;
+      if(saved.script)g.script=saved.script.map(step=>({...step,actors:Object.fromEntries(
+        Object.entries(step.actors||{}).map(([key,pt])=>[alias.get(key)||key,pt]))}));
+    });
+    m.note=old.note;m.points=old.points;
+    old.hiddenArchive=true;
+  }
+  matchFeed.results.push(m);
+}
+// ESPN 668516、668475、318011：从第几粒进球起生效，红牌没有替补。
+const historicalChanges={
+  'inter-2023':[[1,'city','德布劳内','福登'],[1,'opp','哲科','卢卡库']],
+  'madrid-2023':[[3,'opp','莫德里奇','吕迪格'],[3,'opp','克罗斯','阿森西奥'],
+    [4,'city','京多安','马赫雷斯'],[4,'opp','卡马文加','琼阿梅尼'],[4,'opp','罗德里戈','塞巴略斯'],
+    [4,'opp','卡瓦哈尔','巴斯克斯'],[4,'city','德布劳内','福登'],[4,'city','哈兰德','阿尔瓦雷斯']],
+  'qpr-2012':[[2,'city','亚亚·图雷','德容'],[3,'opp','巴顿'],[3,'opp','西塞','特劳雷'],
+    [4,'city','巴里','哲科'],[4,'city','特维斯','巴洛特利'],[4,'opp','扎莫拉','博思罗伊德']]
+};
+for(const m of PRESETS)if(historicalChanges[m.id])m.changes=historicalChanges[m.id];
 for(const m of matchFeed.results){
   if(m.bench)BENCHES[m.id]={city:bench(m.bench.city),opp:bench(m.bench.opp),
-    sourceUrl:m.goalSourceUrl,sourceLabel:m.goalSourceLabel};
+    sourceUrl:m.goalSourceUrl||m.sourceUrl,sourceLabel:m.goalSourceLabel||m.sourceLabel};
   PRESETS.push(m);
 }
 const matchDate=m=>m.date||matchFeed.archive[m.id];
 const categoryOrder={recent:0,classic:1,next:2};
 PRESETS.sort((a,b)=>categoryOrder[a.category]-categoryOrder[b.category]||
   (matchDate(b)||'').localeCompare(matchDate(a)||''));
-const fixture=matchFeed.next;
+const fixture=incoming.next||matchFeed.next;
+if(!fixture.opponents){
+  const same=Date.parse(fixture.kickoff)===Date.parse(matchFeed.next.kickoff)&&fixture.opponentName===matchFeed.next.opponentName;
+  fixture.opponents=same?matchFeed.next.opponents:playersFromSlots(FORMATIONS['4-4-2'],true);
+  fixture.opponentFormation=same?matchFeed.next.opponentFormation:'4-4-2';
+  fixture.note+=same?' · 对手为预测阵容':' · 对手站位为模拟，尚未公布名单';
+}
 PRESETS.splice(PRESETS.findIndex(m=>m.predicted),1,fixture);
 BENCHES[fixture.id]={city:bench(fixture.bench.city),opp:bench(fixture.bench.opp),
-  sourceUrl:fixture.matchUrl,sourceLabel:'赛前阵容推演',note:'预测名单，非官方首发。'};
+  sourceUrl:fixture.sourceUrl||fixture.matchUrl,sourceLabel:fixture.sourceLabel||'赛前阵容推演',note:fixture.note};
 const forecastKey=fixture.id+':'+fixture.revision;
 const forecastLabel=()=>Date.now()>=Date.parse(fixture.kickoff)?'赛前存档':'赛前预测';
 const stages=[
@@ -6685,7 +6928,7 @@ function matchday({root,icon,btn,close,open,leavePreview,clearAnchors,storePanel
   const selectMatch=m=>{
     match=m;
     browser.querySelectorAll('[data-kind]').forEach(el=>el.setAttribute('aria-pressed',el.dataset.kind===m.category));
-    const group=PRESETS.filter(p=>p.category===m.category);
+    const group=PRESETS.filter(p=>p.category===m.category&&!p.hiddenArchive);
     $('fixtures').innerHTML=group.map(p=>`<button class="preset" data-match="${esc(p.id)}" aria-pressed="${p===m}"><b>${esc(p.title)}</b>
       <span>${esc(p.predicted?forecastLabel():p.score)} ${p.predicted?'':'· '+p.goals.length+' 球'}</span></button>`).join('');
     Array.from($('fixtures').children).forEach((el,i)=>el.onclick=()=>selectMatch(group[i]));
@@ -6705,7 +6948,7 @@ function matchday({root,icon,btn,close,open,leavePreview,clearAnchors,storePanel
     };
     $('fixtureBrief').open=false;
     $('fixtureNotes').innerHTML=`<p>${esc(m.note)}</p><ul class="tight">${m.points.map(s=>`<li>${esc(s)}</li>`).join('')}</ul>`+
-      [m.sourceUrl,m.sofascoreUrl,m.goalSourceUrl,m.matchUrl].filter(Boolean).map((url,i)=>`<a target="_blank" rel="noopener" href="${esc(url)}">来源 ${i+1}</a>`).join(' · ');
+      [...new Set([m.sourceUrl,m.sofascoreUrl,m.goalSourceUrl,m.matchUrl].filter(Boolean))].map(url=>`<a target="_blank" rel="noopener" href="${esc(url)}">${esc(new URL(url,location.href).hostname.replace(/^www\./,''))}</a>`).join(' · ');
   };
   browser.querySelectorAll('[data-kind]').forEach(b=>b.onclick=()=>selectMatch(PRESETS.find(m=>m.category===b.dataset.kind)));
   function replay(m,g){
@@ -6718,9 +6961,11 @@ function matchday({root,icon,btn,close,open,leavePreview,clearAnchors,storePanel
       if(m.goals.indexOf(g)+1<from)continue;
       const list=team==='city'?board.players:board.opponents;
       const i=list.findIndex(p=>p.name===off);
+      if(i<0)continue;
       if(!on)list.splice(i,1);
       else{
         const sub=BENCHES[m.id][team].find(p=>p.name===on);
+        if(!sub)continue;
         list[i]={...list[i],...sub,roleId:ROLE_BY_NAME[on]||defaultRoleId(sub.role),goals:undefined,assists:undefined};
       }
     }
@@ -7214,6 +7459,11 @@ const studio = (() => {
           <div class="sideTitle">${icon('Shirt')}出场阵容${btn('more','Settings2','阵型与对手')}</div>
           <div id="clubTabs" class="seg"><button id="homeTab" aria-pressed="true">曼城</button><button id="awayTab" aria-pressed="false">对手</button></div>
           <div id="shape"><span>首发阵型</span></div>
+          <div id="rivalEdit" hidden>
+            <label><span id="rivalLabel">自定义对手</span><input id="oppName" maxlength="32" placeholder="对方球队"></label>
+            <div><input id="oppShort" aria-label="对手简称" maxlength="6" placeholder="简称"><input aria-label="棋子颜色" type="color" id="oppColor" value="#a22b43"></div>
+          </div>
+          <small id="shapeNote"></small>
           <div id="starters"></div>
           ${btn('bench','ArrowLeftRight','替补席',true)}
         </section>
@@ -7292,6 +7542,18 @@ const studio = (() => {
   const extra=document.createElement('div');
   extra.innerHTML=`${btn('changePlayer','ArrowLeftRight','替补换人',true)}`;
   const filePanel=panels[14];
+  filePanel.insertAdjacentHTML('afterbegin',`<div class="controls-grid">
+    <label>分辨率<select id="resolution"><option value="1">1260 × 816</option><option value="1.5">1890 × 1224</option><option value="2">2520 × 1632</option></select></label>
+    <label>水印<input id="watermark" maxlength="20" placeholder="可选"></label>
+    <label>导出标题<input id="exportTitle" maxlength="32" placeholder="比赛与阵型"></label>
+    <small>视频 · MP4 优先，WebM 备用</small></div>`);
+  panels[4].insertAdjacentHTML('afterbegin',`<div class="controls-grid">
+    <label>线路<select id="penSide"><option value="city">曼城</option><option value="opp">对方 · 珊瑚红</option></select></label>
+    <label>颜色<input id="penColor" type="color" value="#ffc659"></label>
+    <label>粗细<input id="penWidth" type="range" min=".25" max="2" step=".05" value=".6"></label>
+    <label>线型<select id="penDash"><option value="auto">按类型</option><option value="solid">实线</option><option value="dash">虚线</option></select></label>
+    <label>路线标注<input id="penText" maxlength="24" placeholder="下一条路线"></label>
+    <label><input type="checkbox" id="paintArea">自由画填充区域</label></div>`);
   const settings=panels[8];
   const mobileNav=document.createElement('div');
   mobileNav.id='navList';
@@ -7302,6 +7564,7 @@ const studio = (() => {
   const advanced=document.createElement('div');
   advanced.id='editFrames';
   advanced.innerHTML=`<label class="fld">帧名称<input type="text" id="frameName" maxlength="38"></label>
+    <label class="fld">到下一帧的秒数<input id="frameSeconds" type="number" min=".3" max="10" step=".1"></label>
     <div class="row">${btn('prevOrder','ArrowLeftRight','前移',true)}${btn('nextOrder','ArrowLeftRight','后移',true)}${btn('editPose','Pencil','用此帧摆阵',true)}</div>`;
   const sections={library:[panels[3]],matches:[panels[6],$('goalsPanel')],team:[panels[2],panels[13]],files:[filePanel],
     player:[panels[9],extra],roster:[$('rosterBody')],options:[$('controlBody')],more:[settings],bench:[panels[1]],
@@ -7356,7 +7619,7 @@ const studio = (() => {
   function roster(){
     const b=state.board;
     const list=team==='city'?b.players:b.opponents;
-    const sig=JSON.stringify([team,list,state.selected,state.presetId,b.formation,b.oppFormation,state.activeTemplateId,b.phase]);
+    const sig=JSON.stringify([team,list,state.selected,state.presetId,b.formation,b.oppFormation,b.oppName,b.oppShort,b.oppColor,state.activeTemplateId,b.phase]);
     if(sig===rosterSig) return;
     rosterSig=sig;
     $('starters').replaceChildren(...list.map(p=>{
@@ -7369,8 +7632,15 @@ const studio = (() => {
       return el;
     }));
     $('bench').innerHTML=icon('ArrowLeftRight')+'替补席 <small>'+benchFor(team).length+'</small>'+icon('ChevronRight');
-    const away=preset()?.opponentName||'对手';
-    $('awayTab').textContent=away;
+    const away=b.oppName||'对方球队';
+    $('rivalEdit').hidden=team==='city';
+    $('rivalLabel').textContent=preset()?'本场对手':'自定义对手';
+    $('oppName').readOnly=!!preset();
+    $('oppName').value=away;$('oppShort').value=b.oppShort||'';
+    $('oppColor').value=b.oppColor||'#a22b43';
+    root.style.setProperty('--awayKit',$('oppColor').value);
+    $('awayTab').textContent=b.oppShort||away;
+    $('shapeNote').textContent=shapeNotes[team==='city'?b.formation:b.oppFormation]||'阶段站位 · '+(team==='city'?b.formation:b.oppFormation);
     q('#teams .home').textContent='曼城  '+b.formation;
     q('#teams .away').textContent=away+'  '+b.oppFormation;
     $('boardName').textContent=state.activeTemplateId?boardTitle():b.practice?'自由推演':preset()?.score||'自由推演';
@@ -7378,7 +7648,7 @@ const studio = (() => {
   const pitch=$('pitch');
   function size(){
     const rect=$('playArea').getBoundingClientRect();
-    horizontal=orient??(rect.width>rect.height*.94);
+    horizontal=orient??(innerWidth>600&&rect.width>rect.height*.94);
     const scale=Math.min(rect.width/(horizontal?105:68),rect.height/(horizontal?68:105));
     const w=68*scale,h=105*scale;
     $('grass').style.width=(horizontal?h:w)+'px';
@@ -7429,6 +7699,7 @@ const studio = (() => {
     }
   }
   function formation(key,name){
+    if(!Object.hasOwn(FORMATIONS,name))return;
     leavePreview();
     const slots=FORMATIONS[name],b=state.board,home=key==='city';
     const list=lineup.full(b,key);
@@ -7447,7 +7718,8 @@ const studio = (() => {
     }
     b[home?'formation':'oppFormation']=name;
     state.activeTemplateId=null;state.pendingSub=null;b.practice=true;
-    refreshAll(true);notice((home?'曼城':'对手')+' · '+name);
+    delete anchors.in;delete anchors.out;
+    refreshAll(true);roster();notice((home?'曼城':'对手')+' · '+name);
   }
   // Anchors survive successive ball drags. Manual changes establish a new local reference.
   const anchors={};
@@ -7571,7 +7843,9 @@ const studio = (() => {
     const n=state.frames.length,i=state.frameIndex,preview=i!==null;
     const v=preview?i+(state.frameT||0):0;
     $('scrub').max=Math.max(n-1,1);$('scrub').value=v;$('scrub').disabled=n<2;
-    $('clock').textContent=preview?`${(1.4*v).toFixed(1)} / ${((n-1)*1.4).toFixed(1)} s`:`${n} 帧`;
+    const elapsed=end=>state.frames.slice(0,end).reduce((sum,_,idx)=>sum+frameDuration(idx),0)/1000;
+    $('clock').textContent=preview?`${(elapsed(i)+(v-i)*frameDuration(i)/1000).toFixed(1)} / ${elapsed(n-1).toFixed(1)} s`:`${n} 帧`;
+    if(preview&&document.activeElement!==$('frameSeconds'))$('frameSeconds').value=frameDuration(i)/1000;
     $('startFrames').disabled=n<2;
     $('backFrame').disabled=$('forwardFrame').disabled=!n;
     $('stopPreview').hidden=!preview;$('addFrame').hidden=preview;
@@ -7605,7 +7879,74 @@ const studio = (() => {
     refreshAll(false);close();
   }
   const review=PRESETS.find(m=>m.id===new URLSearchParams(location.search).get('review')&&!m.predicted);
-  const key='city-tactics-studio-v1'+(sharedCopy?'-'+sharedCopy.id:'');
+  const requestedMatch=PRESETS.find(m=>m.id==='espn-'+new URLSearchParams(location.search).get('match'));
+  const linkData=location.hash.startsWith('#board=')?location.hash.slice(7):'';
+  const key='city-tactics-studio-v1'+(linkData?'-link':sharedCopy?'-'+sharedCopy.id:requestedMatch?'-'+requestedMatch.id:mode==='free'?'-free':'');
+  // 分享链接只包含当前画布，排除账号信息、未选中的存档以及其他比赛草稿。
+  async function copyBoardLink(){
+    const {board,frames,studio:options,activeTemplateId,presetId}=payload();
+    const raw=JSON.stringify({board,frames,studio:options,activeTemplateId,presetId});
+    try{
+      const stream=new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'));
+      const bytes=new Uint8Array(await new Response(stream).arrayBuffer());
+      if(bytes.length>18000)return notice('方案太大，请导出 JSON 或独立 HTML');
+      const code=btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+      const url=location.origin+'/studio#board='+code;
+      try{await navigator.clipboard.writeText(url);notice('已复制当前战术链接');}
+      catch{prompt('复制战术链接',url);}
+    }catch{notice('当前浏览器不支持压缩分享，请导出 JSON');}
+  }
+  async function readLink(){
+    if(!/^[a-zA-Z0-9_-]{1,24000}$/.test(linkData))throw Error();
+    const bytes=Uint8Array.from(atob(linkData.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0));
+    const reader=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+    const chunks=[];let size=0;
+    for(;;){
+      const {done,value}=await reader.read();if(done)break;
+      if((size+=value.length)>400000){await reader.cancel();throw Error();}
+      chunks.push(value);
+    }
+    const doc=JSON.parse(await new Blob(chunks).text());
+    delete doc.matchday;
+    restore(doc);roster();commit();notice('已载入分享方案 · 独立副本');
+  }
+  function versions(){
+    try{return JSON.parse(localStorage.getItem('city-versions-v1')||'[]');}catch{return [];}
+  }
+  function listVersions(){
+    const rows=versions(),filter=$('versionFilter').value.trim();
+    $('versionRows').replaceChildren();
+    for(const r of rows){
+      if(!`${r.title} ${r.tag}`.includes(filter))continue;
+      const block=document.createElement('section'),info=document.createElement('small');
+      info.textContent=`${r.tag} · ${r.stamp} · ${r.doc.board.formation} / ${r.doc.board.oppFormation}`;
+      const load=document.createElement('button'),compare=document.createElement('button');
+      load.className=compare.className='tool';load.textContent=r.title;compare.textContent='与当前对比';
+      load.onclick=()=>{
+        if(!confirm('将当前画布替换为此版本？'))return;
+        const doc=structuredClone(r.doc),previous=day.pack();
+        doc.matchday={...previous,active:false,home:null};
+        restore(doc);roster();commit();notice('已载入 '+r.title);
+      };
+      compare.onclick=()=>{
+        const a=r.doc.board,b=state.board;
+        const only=(x,y)=>x.players.filter(p=>!y.players.some(q=>p.name===q.name)).map(p=>p.name).join('、')||'无';
+        const text=x=>`${x.formation} 对 ${x.oppName} ${x.oppFormation}`;
+        $('comparison').textContent=`${r.title}：${text(a)}，${r.doc.frames.length} 帧。仅此方案：${only(a,b)}。当前：${text(b)}，${state.frames.length} 帧。仅当前：${only(b,a)}。`;
+      };
+      block.append(info,load,compare);$('versionRows').append(block);
+    }
+  }
+  function saveVersion(){
+    const title=prompt('方案名称',boardTitle())?.trim();if(!title)return;
+    const tag=prompt('文件夹 / 标签','我的战术');if(tag===null)return;
+    const {matchday,...doc}=payload();
+    const rows=versions();
+    rows.unshift({doc,title:title.slice(0,55),tag:tag.trim().slice(0,24),stamp:new Date().toLocaleString('zh-CN')});
+    try{
+      localStorage.setItem('city-versions-v1',JSON.stringify(rows));listVersions();notice('已保存新版本 · '+title);
+    }catch{notice('存储空间不足，请导出 JSON。');}
+  }
   const undo=[],redo=[];
   let last='',saving=false,ready=false;
   function payload(){
@@ -7615,7 +7956,9 @@ const studio = (() => {
   function validate(data){
     const b=data?.board;
     if(!b||!Array.isArray(b.players)||!Array.isArray(b.opponents))throw Error('方案数据缺失');
-    const valid=p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y);
+    const valid=p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&Math.abs(p.x)<=200&&Math.abs(p.y)<=200;
+    if(typeof b.formation!=='string'||typeof b.oppFormation!=='string'||b.players.length>16||b.opponents.length>16)throw Error('阵型数据无效');
+    if(b.pool&&(!Array.isArray(b.pool)||b.pool.some(p=>!p||typeof p.name!=='string'||typeof p.role!=='string'||!Number.isFinite(p.number))))throw Error('名单无效');
     const validList=list=>Array.isArray(list)&&list.every(d=>['free','pass','run'].includes(d.kind)&&Array.isArray(d.points)&&d.points.every(valid));
     const ids=new Set();
     if(b.vacancies)for(const team of ['city','opp']){
@@ -7628,6 +7971,9 @@ const studio = (() => {
         !/^[\w-]+$/.test(p.id)||p.id in {}||p.id==='__ball'||ids.has(p.id)||!Number.isFinite(+p.number))throw Error('球员数据无效');
       p.number=+p.number;ids.add(p.id);
     }
+    b.oppName=typeof b.oppName==='string'&&b.oppName.trim()?b.oppName.trim().slice(0,32):'对方球队';
+    b.oppShort=typeof b.oppShort==='string'?b.oppShort.slice(0,6):'';
+    if(!/^#[a-f0-9]{6}$/i.test(b.oppColor))b.oppColor='#a22b43';
     b.drawings||={in:[],out:[]};b.phase=b.phase==='out'?'out':'in';
     b.phasePositions||=computePhasePos(b.players,b.opponents,null);
     b.benchExtra||={city:[],opp:[]};
@@ -7636,7 +7982,7 @@ const studio = (() => {
     }
     const frames=data.frames||[];
     if(!Array.isArray(frames)||frames.some(f=>!f?.positions||!Object.values(f.positions).every(valid)||!validList(f.drawings||[])))throw Error('动画数据无效');
-    for(const t of ['city','opp'])if(!Array.isArray(b.benchExtra[t])||b.benchExtra[t].some(p=>typeof p.name!=='string'||!Number.isFinite(+p.number)))throw Error('替补数据无效');
+    for(const t of ['city','opp'])if(!Array.isArray(b.benchExtra[t])||b.benchExtra[t].some(p=>typeof p.name!=='string'||typeof p.role!=='string'||!Number.isFinite(+p.number)))throw Error('替补数据无效');
     return {b,frames};
   }
   function restore(data){
@@ -7729,17 +8075,44 @@ const studio = (() => {
   };
   function mount(){
     init();formatModes();
-    if(state.presetId==='newcastle-2026')practice();
+    $('files').insertAdjacentHTML('beforebegin',btn('snapshot','FileDown','保存',true));
+    $('snapshot').onclick=saveVersion;
+    filePanel.insertAdjacentHTML('afterbegin',`<div id="versionPanel">
+      <div class="row">${btn('copyBoard','Share2','复制当前战术链接',true)}${btn('copyJson','FileDown','复制 JSON',true)}</div>
+      <p><a target="_top" href="/quick">轻量编辑器 · 原战术库与云端存档</a></p>
+      <details><summary>本机版本与对比</summary><input id="versionFilter" placeholder="按名称或标签筛选"><p id="comparison"></p><div id="versionRows"></div></details></div>`);
+    $('copyBoard').onclick=copyBoardLink;
+    $('copyJson').onclick=async()=>{try{await navigator.clipboard.writeText(JSON.stringify(payload()));notice('已复制战术 JSON');}catch{notice('复制不可用，请下载 JSON');}};
+    $('versionFilter').oninput=listVersions;
+    $('files').addEventListener('click',listVersions);
+    if(requestedMatch)loadPreset(requestedMatch);
+    else if(mode==='free'&&!sharedCopy){
+      const b=blankBoard();
+      if(incoming.next){
+        const a=boardFromPreset(fixture);
+        b.players=a.players;b.formation=a.formation;
+        b.phasePositions=computePhasePos(b.players,b.opponents,null);
+        b.pool=[...fixture.players,...bench(fixture.bench.city)];
+      }
+      state.board=b;state.presetId=null;
+    }else if(state.presetId==='newcastle-2026')practice();
     let stored;
-    try{if(!review)stored=localStorage.getItem(key);}catch{}
+    try{if(!review&&!linkData)stored=localStorage.getItem(key);}catch{}
     try{if(stored)restore(JSON.parse(stored));else if(sharedCopy)restore(sharedCopy.doc);}
-    catch{notice('本地方案未能恢复');}
+    catch{if(stored)try{localStorage.setItem(key+':backup:'+Date.now(),stored);}catch{}notice('本地方案未能恢复');}
+    if(mode==='plan'&&!day.active())day.enter();
     refreshAll(false);showTeam('city');controls();ready=true;commit();syncHistory();
+    if(linkData)readLink().catch(()=>notice('分享链接不完整，请重新复制'));
     for(const id of ['library','matches','team','files','menu','more','animation','insights','lines'])click(id,()=>open(id));
     click('shade',close);click('done',close);
     click('leftToggle',()=>side(true));click('rightToggle',()=>side(false));
     click('expand',focus);click('rotate',()=>{orient=!horizontal;size();});
     click('homeTab',()=>showTeam('city'));click('awayTab',()=>showTeam('opp'));
+    for(const id of ['oppName','oppShort','oppColor'])$(id).onchange=()=>{
+      if(id==='oppName'&&preset())return;
+      state.board[id]=$(id).value.trim()||(id==='oppName'?'对方球队':'');
+      rosterSig='';roster();renderBench();commit();
+    };
     click('bench',switchBench);click('changePlayer',switchBench);
     click('clearCurrent',()=>$('clearPhaseLines').click());
     click('undo',()=>travel(undo,redo));click('redo',()=>travel(redo,undo));
@@ -7748,6 +8121,7 @@ const studio = (() => {
     click('stopPreview',leavePreview);click('editPose',editPose);
     click('prevOrder',()=>reorder(-1));click('nextOrder',()=>reorder(1));
     $('frameName').onchange=e=>{const f=state.frames[state.frameIndex];if(f){f.name=e.target.value.trim()||f.name;syncControls();}};
+    $('frameSeconds').onchange=e=>{const f=state.frames[state.frameIndex];if(f){f.duration=clamp(+e.target.value*1000,300,10000);timeline();}};
     $('scrub').oninput=e=>{
       pauseCycle();stopReplay();state.framePlaying=false;
       const v=+e.target.value;state.frameIndex=Math.floor(v);state.frameT=v%1;
@@ -7800,9 +8174,11 @@ const studio = (() => {
       // 只读比赛窗口复用完整回放引擎，同场只切换片段，不读写个人方案。
       const area=$('playArea');
       area.classList.add('film');
-      document.body.appendChild(area);
-      for(const el of document.body.children)if(el!==area)el.style.display='none';
-      area.style.cssText='position:fixed;inset:0;margin:0;pointer-events:none;visibility:visible;background:#0b141b';
+      const bar=$('replayBar');
+      document.body.append(area,bar);
+      for(const el of document.body.children)if(el!==area&&el!==bar)el.style.display='none';
+      document.body.classList.add('filmView');
+      area.style.cssText='position:relative;min-height:0;flex:1;margin:0;pointer-events:none;visibility:visible;background:#0b141b';
       size();
       loadPreset(review);
       const showClip=()=>{
@@ -7810,12 +8186,14 @@ const studio = (() => {
         const clip=location.hash.slice(1).split(':')[0];
         if(clip==='in'||clip==='out')setPhase(clip,true);
         else if(/^\d+$/.test(clip)&&review.goals[+clip])day.replay(review,review.goals[+clip]);
+        requestAnimationFrame(size);
       };
       addEventListener('hashchange',showClip);
-      showClip();
+      if(document.readyState==='complete')showClip();
+      else addEventListener('load',()=>requestAnimationFrame(showClip),{once:true});
     }
   }
-  return {mount,player,openBench,beginDrag,move,coords,pauseCycle,leavePreview,formation,overlay,wide:()=>horizontal,payload,restore,
+  return {mount,player,openBench,beginDrag,move,coords,pauseCycle,leavePreview,formation,overlay,wide:()=>horizontal,payload,restore,persist:onAction,
     returnToBoard:day.returnToBoard,initializing:day.initializing,apply:day.apply};
 })();
 studio.mount();

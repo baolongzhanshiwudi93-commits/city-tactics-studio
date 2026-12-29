@@ -3,7 +3,9 @@ import type { Board, Entry, Phase, Point, Preset, PressPrediction, Squad } from 
 
 export const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 export const clamp = (value: number, min = 4, max = 96) => Math.min(max, Math.max(min, value))
-export const shapes = ['4-3-3', '4-2-3-1', '4-4-2', '3-4-3', '3-5-2', '5-3-2']
+export const shapes = ['4-3-3','4-2-3-1','4-4-2','4-1-4-1','4-4-1-1','4-3-1-2','4-1-3-2','4-2-2-2','4-5-1','4-2-4',
+  '3-2-4-1','3-5-2','3-4-3','3-4-2-1','3-4-1-2','5-4-1','5-3-2','5-2-3']
+const phaseKeys:Phase[]=['build','possession','attack','press','defend','transition']
 type Family = 'gk' | 'cb' | 'fb' | 'dm' | 'cm' | 'am' | 'wide' | 'st'
 const families: Family[] = ['cb', 'fb', 'dm', 'cm', 'am', 'wide', 'st']
 const costs = [
@@ -34,12 +36,12 @@ export function slots(code: string): (Point & { role: string; grid: string })[] 
       const flank = count === 5 ? 'WB' : 'B'
       role = count >= 4 && col === 0 ? `L${flank}` : count >= 4 && col === count - 1 ? `R${flank}` : 'CB'
     }
-    else if (row === lines.length - 1) role = count === 3 && col !== 1 ? (col === 0 ? 'LW' : 'RW') : 'ST'
-    else if (row === 2 && lines.length >= 5) role = 'DM'
+    else if (row === lines.length - 1) role = count >= 3 && (col===0||col===count-1) ? (col === 0 ? 'LW' : 'RW') : 'ST'
+    else if (row === 2 && lines.length >= 5 && count<=2) role = 'DM'
     else if (count >= 4 && (col === 0 || col === count - 1)) {
       role = (col === 0 ? 'L' : 'R') + (lines[1] === 3 ? 'WB' : 'W')
     }
-    else if (row === lines.length - 2 && lines.length >= 5) role = col === 0 ? 'LW' : col === count - 1 ? 'RW' : 'AM'
+    else if (row === lines.length - 2 && lines.length >= 5) role = count<=2?'AM':col === 0 ? 'LW' : col === count - 1 ? 'RW' : 'AM'
     return { role, grid: `${row + 1}:${col + 1}`,
       x: 50 + (col - (count - 1) / 2) * Math.min(26, 76 / Math.max(1, count - 1)),
       y: row === 0 ? 92 : 77 - (row - 1) * 60 / (lines.length - 2) }
@@ -83,6 +85,8 @@ export function phasePoints(entries: Entry[], phase: Phase, preset: Preset = 'ba
     if (!keeper) {
       if (phase === 'build') y = Math.min(84, y + (y > 45 ? 4 : 7))
       if (phase === 'possession') y -= 2
+      if (phase === 'attack') y = .84*y - 1
+      if (phase === 'press') { y = .87*y+1; x=50+(x-50)*.82 }
       if (phase === 'defend') y = 30 + y * .66
       if (phase === 'transition') y -= 3
       if (preset === 'press') y -= 10
@@ -101,11 +105,11 @@ export function newBoard(squad: Squad): Board {
   return {
     formation: squad.formation, xi, bench: clone(squad.entries.filter(p => !p.is_starter)),
     phase: 'possession',
-    positions: Object.fromEntries((['build', 'possession', 'defend', 'transition'] as Phase[])
+    positions: Object.fromEntries(phaseKeys
       .map(phase => [phase, phasePoints(xi, phase)])) as Board['positions'],
     ball: { x: 50, y: 51 },
     motion: { follow:true, strength:65, opponent:false }, anchors: {},
-    settings: Object.fromEntries(['build','possession','defend','transition'].map(k =>
+    settings: Object.fromEntries(phaseKeys.map(k =>
       [k, {width:60, preset:'balanced'}])) as Board['settings'],
     layers: { lanes: false, routes: false, block: false },
   }
@@ -200,7 +204,10 @@ export function validateBoard(raw: unknown, squad: Squad): Board {
   if (value.xi.length !== 11 || all.length !== pool.size || new Set(all.map(p => p.player?.id)).size !== pool.size
     || all.some(p => !pool.has(p.player?.id))) throw new Error('战术文件与当前比赛名单不一致。')
   slots(value.formation)
-  if (!['build', 'possession', 'defend', 'transition'].includes(value.phase)) throw new Error('无效的比赛阶段。')
+  if (!phaseKeys.includes(value.phase)) throw new Error('无效的比赛阶段。')
+  for (const phase of ['attack','press'] as const) {
+    if (value.positions && !value.positions[phase]) value.positions[phase]=phasePoints(value.xi,phase)
+  }
   const validPhases = Object.keys(original.positions) as Phase[]
   for (const phase of validPhases) {
     if (!value.positions?.[phase]) throw new Error('缺少阶段站位。')

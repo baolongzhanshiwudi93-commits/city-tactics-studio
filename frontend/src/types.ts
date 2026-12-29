@@ -22,6 +22,7 @@ export interface Squad {
   formation: string; manager: string; captured_at: string; entries: Entry[]
   last_success: string | null; sync_failed: boolean
   press_predictions?: PressPrediction[]
+  official?: Partial<Record<'city'|'opp',Squad>>
 }
 export interface Injury {
   match?: number|null
@@ -32,13 +33,13 @@ export interface Page<T> {
   coverage_confirmed?: boolean
 }
 export interface Goal {
-  id: string; type: string; minute?: string; team_id?: string; scoringPlay?: boolean
+  id: string; type: string; minute?: string; team_id?: string; scoringPlay?: boolean; seconds?:number; shootout?:boolean
   participants?: { id: string; name: string }[]
   fieldPositionX?: number; fieldPositionY?: number
   fieldPosition2X?: number; fieldPosition2Y?: number
 }
-export interface ReplayMatch extends Match { events: Goal[] }
-export type Phase = 'build' | 'possession' | 'defend' | 'transition'
+export interface ReplayMatch extends Match { events: Goal[]; official?:Squad['official']; source_url?:string }
+export type Phase = 'build' | 'possession' | 'attack' | 'press' | 'defend' | 'transition'
 export type Preset = 'balanced' | 'wide' | 'press' | 'counter' | 'patient'
 export interface Board {
   formation: string; xi: Entry[]; bench: Entry[]; phase: Phase
@@ -49,8 +50,9 @@ export interface Board {
   settings: Record<Phase, { width: number; preset: Preset | 'custom' }>
 }
 export const phases: { id: Phase; name: string }[] = [
-  { id: 'build', name: '后场出球' }, { id: 'possession', name: '控球进攻' },
-  { id: 'defend', name: '无球防守' }, { id: 'transition', name: '攻守转换' },
+  { id: 'build', name: '出球' }, { id: 'possession', name: '控球' },
+  { id: 'attack', name: '进攻三区' }, { id: 'press', name: '丢球反抢' },
+  { id: 'defend', name: '防守' }, { id: 'transition', name: '反击' },
 ]
 export const presets: { id: Preset; name: string }[] = [
   { id: 'balanced', name: '均衡站位' }, { id: 'patient', name: '短传组织' },

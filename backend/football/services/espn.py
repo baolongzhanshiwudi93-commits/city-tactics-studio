@@ -88,7 +88,7 @@ def fixture(event):
 
 
 def fetch(now):
-    """常规只读三个列表；每轮最多补两场缺少详情的比赛。"""
+    """常规只读三个列表，补齐最近十场的缺口并核对临近开球的首发。"""
     roster = get(f"eng.1/teams/{CITY}/roster")
     if identity(roster["team"]) != CITY or len(roster["athletes"]) < 11:
         raise ValueError("invalid City roster")

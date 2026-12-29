@@ -101,7 +101,7 @@ export const useStudioStore = defineStore('studio', () => {
   function remember(before?: Board) {
     if (!board.value) return
     history.value.push(clone(before || board.value))
-    if (history.value.length > 50) history.value.shift()
+    if (history.value.length > 60) history.value.shift()
     future.value = []
   }
   function startMove() { gesture = board.value ? clone(board.value) : null }

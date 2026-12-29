@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 每场阵容单独存草稿，预览四个阶段时仅切换显示状态。
+// 每场阵容单独存草稿，预览六个阶段时仅切换显示状态。
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { ArrowLeftRight, Check, ChevronDown, CirclePlay, Download, FolderOpen, Layers,
@@ -10,6 +10,7 @@ import { useStudioStore } from '../stores/studio'
 import { getJson } from '../api'
 import { phases, playerName, positionName, presets } from '../types'
 import { shapes } from '../domain/tactics'
+import { opponent, beijing, reserves } from '../domain/matches'
 import TacticsPitch from '../components/TacticsPitch.vue'
 import PlayerAvatar from '../components/PlayerAvatar.vue'
 import BoardLibrary from '../components/BoardLibrary.vue'
@@ -28,7 +29,7 @@ function switchView(online:boolean){
 function copy(){
   confirmCopy.value?.close(); s.useReference(); changeTab('xi'); panel.value='pitch'
 }
-const tab = ref<'xi'|'bench'|'team'>('xi')
+const tab = ref<'xi'|'bench'|'team'|'out'>('xi')
 const query = ref(''), pos = ref(''), panel = ref('pitch')
 const picker = ref<HTMLInputElement>(), dialog = ref<InstanceType<typeof BoardLibrary>>(), root = ref<HTMLElement>()
 const focus = ref(false), playing = ref(false)
@@ -36,18 +37,19 @@ const layers = [
   {key:'lanes',title:'进攻五通道',icon:Columns3}, {key:'routes',title:'传球线路',icon:GitFork},
   {key:'block',title:'阵型覆盖',icon:Scan},
 ] as const
+const bench=computed(()=>props.forecast?reserves(b.value?.bench||[],absences.value):b.value?.bench||[])
+const omitted=computed(()=>b.value?.bench.filter(p=>!bench.value.some(e=>e.player.id===p.player.id))||[])
 const list = computed(() => {
-  const items = tab.value==='team' ? s.players : (tab.value==='xi'? b.value?.xi:b.value?.bench)?.map(p=>({...p.player,number:p.number})) || []
+  const items = tab.value==='team' ? s.players : (tab.value==='xi'? b.value?.xi:tab.value==='out'?omitted.value:bench.value)?.map(p=>({...p.player,number:p.number})) || []
   return items.filter(p=>(!pos.value||p.position===pos.value) &&
     `${playerName(p)} ${p.name_en} ${p.number}`.toLowerCase().includes(query.value.trim().toLowerCase()))
 })
 const cfg = computed(()=>b.value?.settings[b.value.phase])
-const rival = computed(()=>q.value?.match.opponent_zh || q.value?.match.opponent_en)
-const date = computed(()=>q.value && new Date(q.value.match.kickoff).toLocaleString('zh-CN',
-  {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}))
+const rival = computed(()=>q.value&&opponent(q.value.match))
+const date = computed(()=>q.value && beijing(q.value.match.kickoff))
 const absences = computed(()=>s.injuries.filter(i=>!i.match||i.match===q.value?.match.id))
 const injuryIds = computed(()=>new Set(absences.value.map(i=>i.player.id)))
-const tabs = [{key:'xi',name:'首发'},{key:'bench',name:'替补'},{key:'team',name:'一队'}] as const
+const tabs = [{key:'xi',name:'首发'},{key:'bench',name:'替补'},{key:'out',name:'未入选'},{key:'team',name:'一队'}] as const
 function changeTab(next:typeof tab.value) { tab.value=next; query.value=''; pos.value='' }
 function choose(id:number) {
   if(s.reference)return
@@ -96,6 +98,7 @@ function download(){
   const a=document.createElement('a')
   a.href=URL.createObjectURL(new Blob([JSON.stringify(b.value)],{type:'application/json'}))
   a.download=`City-${q.value?.id}-${b.value?.formation}.json`;a.click()
+  s.notice=`已导出 JSON · ${a.download}`
   setTimeout(()=>URL.revokeObjectURL(a.href),1000)
 }
 async function read(){
@@ -103,7 +106,7 @@ async function read(){
   if(!file)return
   try {
     if(file.size>1000000)throw new Error()
-    s.importBoard(JSON.parse(await file.text()))
+    if(confirm(`导入 ${file.name} 并替换当前战术？`))s.importBoard(JSON.parse(await file.text()))
   }catch{s.notice='无法导入，请检查文件格式和本场名单。'}
   picker.value!.value=''
 }
@@ -120,8 +123,7 @@ async function checkUpdates(){
     if(q.value!==current||s.loading)return
     if((props.forecast&&Date.parse(current.match.kickoff)<=Date.now())||
         (times.espn?.success&&Date.parse(times.espn.success)>Date.parse(current.last_success||'1970-01-01'))){
-      if(s.reference&&!confirmCopy.value?.open)await s.load()
-      else updateReady.value=true
+      updateReady.value=true
     }
   } catch { /* 网络恢复后再核对，保持可编辑 */ }
 }
@@ -142,9 +144,10 @@ onBeforeUnmount(()=>{stop();document.removeEventListener('fullscreenchange',sync
         <button :aria-pressed="s.reference" :disabled="s.loading||playing||!q" @click="switchView(true)">网上预测</button>
         <button :aria-pressed="!s.reference" :disabled="s.loading||playing||!q" @click="switchView(false)">我的预测</button>
       </div>
-      <RouterLink v-else to="/lab" class="lab-link"><PencilRuler/>高级战术板</RouterLink>
-      <div v-if="q" class="fixture"><strong>曼城</strong><b>{{forecast?'VS':'自定义'}}</b>
-        <strong>{{rival}}</strong><small>{{q.match.is_home?'主场':'客场'}} · {{date}}</small></div>
+      <RouterLink v-else to="/studio" class="lab-link"><PencilRuler/>自由推演</RouterLink>
+      <div v-if="q" class="fixture"><strong>{{q.match.is_home?'曼城':rival}}</strong><b>VS</b>
+        <strong>{{q.match.is_home?rival:'曼城'}}</strong><small>北京时间 {{date}}</small></div>
+      <button v-if="!s.reference&&b" title="我的战术" @click="dialog?.open()"><FolderOpen/>保存</button>
       <button class="icon" title="重新读取阵容" aria-label="重新读取阵容" :disabled="s.loading||playing" @click="s.load()"><RefreshCw/></button>
     </div>
     <div v-if="s.error||q?.sync_failed" class="warning" role="alert">{{s.error||'同步未成功，当前为上次可用名单。'}}
@@ -158,9 +161,9 @@ onBeforeUnmount(()=>{stop();document.removeEventListener('fullscreenchange',sync
       </div>
       <div class="desk" :class="`show-${panel}`">
         <aside class="roster side">
-          <h2><Users/>{{s.reference?'预计首发':'出场阵容'}} <small>{{b.xi.length}} / 11</small></h2>
+          <h2><Users/>{{({xi:forecast?'预计首发':'正式首发',bench:forecast?'预计替补':'比赛替补',out:'未进大名单',team:'一线队'})[tab]}} <small>{{list.length}}</small></h2>
           <div class="seg"><button v-for="t in tabs" :key="t.key" :aria-pressed="tab===t.key"
-            @click="changeTab(t.key)">{{t.name}} {{t.key==='team'?s.players.length:b[t.key].length}}</button></div>
+            @click="changeTab(t.key)">{{t.name}} {{({xi:b.xi.length,bench:bench.length,out:omitted.length,team:s.players.length})[t.key]}}</button></div>
           <div class="filters"><label><Search/><input v-model="query" placeholder="姓名或号码" aria-label="搜索球员"/></label>
             <label class="position"><ListFilter v-if="!pos"/>{{pos}}
               <select v-model="pos" aria-label="位置筛选"><option value="">全部位置</option>
@@ -169,7 +172,7 @@ onBeforeUnmount(()=>{stop();document.removeEventListener('fullscreenchange',sync
           <button v-if="s.pendingOut" class="swap-note" @click="cancel">待换下 · {{s.chosen && playerName(s.chosen.player)}} <X/></button>
           <div class="players">
             <div v-for="p in list" :key="p.id" class="row" :class="{active:p.id===s.selectedId}">
-              <button class="person" :disabled="playing" @click="s.reference?$router.push({path:'/team',query:{player:playerName(p)}}):choose(p.id)" :title="playerName(p)">
+              <button class="person" :disabled="playing" @click="s.reference||tab==='out'?$router.push({path:'/team',query:{player:playerName(p)}}):choose(p.id)" :title="playerName(p)">
                 <small>{{p.number??'·'}}</small><PlayerAvatar :player="p"/>
                 <span>{{playerName(p)}}</span>
                 <i v-if="injuryIds.has(p.id)" title="有伤停记录"></i>
@@ -189,8 +192,8 @@ onBeforeUnmount(()=>{stop();document.removeEventListener('fullscreenchange',sync
               <option :value="q.press_predictions?.length||0">本站推算</option>
             </select>
             <strong>{{b.formation}}</strong>
-            <a v-if="s.press" :href="s.press.url" target="_blank" rel="noopener">来源 <ExternalLink/></a>
-            <small v-else>非媒体预测</small>
+            <a v-if="s.press" :href="s.press.url" target="_blank" rel="noopener">{{s.press.published}} <ExternalLink/></a>
+            <small v-else>推算 · {{beijing(q.captured_at).slice(0,10)}}</small>
           </div>
           <div v-else class="phasebar">
             <button v-for="phase in phases" :key="phase.id" :disabled="playing" :aria-pressed="phase.id===b.phase"
@@ -216,7 +219,8 @@ onBeforeUnmount(()=>{stop();document.removeEventListener('fullscreenchange',sync
           <h2><Eye/>预测来源 <small>只读</small></h2>
           <button v-for="(p,i) in q.press_predictions" :key="p.publisher" :aria-pressed="i===s.sourceIndex" @click="s.sourceIndex=i">
             {{p.publisher}} <small>{{p.published.slice(5)}}</small></button>
-          <button :aria-pressed="!s.press" @click="s.sourceIndex=q.press_predictions?.length||0">本站推算</button>
+          <button :aria-pressed="!s.press" @click="s.sourceIndex=q.press_predictions?.length||0">本站推算 · {{beijing(q.captured_at).slice(0,10)}}</button>
+          <RouterLink v-if="q.official?.city" to="/lab">正式首发已公布 · 查看双方阵容</RouterLink>
           <p v-if="s.press">预计首发与阵型来自 {{s.press.publisher}}，具体站位为示意。以赛前官方名单为准。</p>
           <p v-else>{{q.press_predictions?.length?'':'本场还没有收录媒体名单。'}}本站依据近期首发与已知伤停推算，并非官方名单。</p>
           <h2><ArrowLeftRight/>对比我的预测</h2>
@@ -265,7 +269,7 @@ onBeforeUnmount(()=>{stop();document.removeEventListener('fullscreenchange',sync
       </div>
       <dialog ref="confirmCopy">
         <h2>替换我的预测？</h2>
-        <p>将用{{s.press?.publisher||'本站推算'}}的首发和阵型替换本场个人草稿，包括四阶段站位。</p>
+        <p>将用{{s.press?.publisher||'本站推算'}}的首发和阵型替换本场个人草稿，包括六阶段站位。</p>
         <div class="tools"><button @click="confirmCopy?.close()">取消</button><button class="primary" @click="copy">确认复制</button></div>
       </dialog>
       <BoardLibrary ref="dialog" @restored="panel='pitch'"/>

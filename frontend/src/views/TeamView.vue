@@ -5,12 +5,14 @@ import { useRoute, useRouter } from 'vue-router'
 import { Activity, ArrowUpRight, Search, Users, X } from '@lucide/vue'
 import { getJson } from '../api'
 import { playerName, positionName } from '../types'
-import type { Page, Player } from '../types'
+import type { Page, Player, Injury, Squad } from '../types'
+import {reserves} from '../domain/matches'
 import roster from '../assets/profiles.json'
 
 type Group = { title:string; items:{label:string;value:number|null;max:number}[] }
 type Post = { handle:string; profileUrl:string; url:string; dateBeijing:string; summary:string; kind:string; likes:number|null }
 type Card = {
+  availability?:string;group?:string
   name:string;number:number;role:string;english:string;nationality:string;loan:string;ovr:number;pos:string;
   foot:string;stats:number[];labels:string[];features:string[];personality:string;style:string;
   ca:number;pa:string;dob:string;value:number|null;groups:Group[];post?:Post;position?:string;checked?:string;photo?:string
@@ -38,8 +40,13 @@ const group=(p:Card)=>p.position||(/^(CB|LB|RB|[LR]WB)$/.test(p.pos)?'DF':p.pos.
 const posts=computed(()=>cards.value.filter(p=>p.post))
 const loans=computed(()=>cards.value.filter(p=>p.loan))
 const date=(s:string)=>new Date(s).toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai'})
+function age(birth:string){
+  const now=new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'})
+  return +now.slice(0,4)-+birth.slice(0,4)-Number(now.slice(5)<birth.slice(5))
+}
+const selection=ref('')
 const visible=computed(()=>cards.value.filter(p=>(tab.value==='ins'?!!p.post:tab.value==='loans'?!!p.loan:!p.loan)
-  &&(!position.value||group(p)===position.value)
+  &&(!position.value||group(p)===position.value)&&(!selection.value||tab.value!=='squad'||p.group===selection.value)
   &&(!search.value.trim()||`${p.name} ${p.english} ${p.number} ${p.role} ${p.loan}`.toLowerCase().includes(search.value.toLowerCase()))))
 const onlineRating=()=>{
   const data=feeds.value.ratings?.data
@@ -55,16 +62,24 @@ const onlineRating=()=>{
   }
 }
 async function load(){
-  const [players,profiles]=await Promise.allSettled([
+  const [players,profiles,medical,forecast]=await Promise.allSettled([
     getJson<Page<Player>>('players/?page_size=100'),getJson<Record<string,{data:Record<string,unknown>;checked_at:string}>>('players/profiles/'),
+    getJson<Page<Injury>>('injuries/?page_size=100'),getJson<Squad>('squad/current/?kind=predicted')
   ])
+  const next=forecast.status==='fulfilled'?forecast.value:undefined
+  const injuries=medical.status==='fulfilled'?medical.value.results.filter(i=>!i.match||i.match===next?.match.id):[]
+  const subs=reserves(next?.entries.filter(e=>!e.is_starter)||[],injuries)
   if(players.status==='fulfilled'&&players.value.results.length>=11){
     const current=players.value.results.map(p=>{
       const old=archive.players.find(c=>norm(c.english)===norm(p.name_en))
       const base:Card=old||{name:playerName(p),english:p.name_en,number:0,role:positionName(p.position),pos:p.position,
         nationality:p.nationality,loan:'',ovr:0,foot:'',stats:[],labels:[],features:[],personality:'',style:'',
         ca:0,pa:'',dob:'',value:null,groups:[],photo:p.photo_url}
-      return {...base,position:p.position,number:p.number??0,loan:''}
+      const injury=injuries.find(i=>i.player.id===p.id)
+      const group=next?.entries.some(e=>e.is_starter&&e.player.id===p.id)?'预计首发':
+        subs.some(e=>e.player.id===p.id)?'预计替补':next?'未进大名单':''
+      return {...base,position:p.position,number:p.number??0,loan:'',group,
+        availability:injury?(injury.doubtful?'出战存疑':'预计缺阵'):''}
     })
     cards.value=[...current,...archive.players.filter(p=>p.loan&&!current.some(c=>c.name===p.name))]
   }else warning.value='名单暂时不可用，显示已存档阵容。'
@@ -78,7 +93,7 @@ onMounted(load)
   <main class="team-page">
     <div class="team-heading"><div><small>CLUB OPERATIONS</small><h1><Users/>球队管理</h1></div>
       <div class="feed-status"><Activity/><span>比赛与名单每日同步</span>
-        <span>FM 能力核对 {{feeds.ratings?new Date(feeds.ratings.checked_at).toLocaleDateString('zh-CN'):archive.checked}}</span></div>
+        <span>FM27 能力核对 {{feeds.ratings?date(feeds.ratings.checked_at):archive.checked}}</span></div>
     </div>
     <p v-if="warning" class="warning">{{warning}}</p>
     <nav class="team-tabs" aria-label="球员资料">
@@ -89,6 +104,7 @@ onMounted(load)
     <div class="team-toolbar">
       <label><Search/><input v-model="search" placeholder="搜索球员、位置或球队" aria-label="搜索球员"/></label>
       <select v-model="position" aria-label="筛选位置"><option value="">全部位置</option><option v-for="p in ['GK','DF','MF','FW']" :key="p" :value="p">{{p}}</option></select>
+      <select v-if="tab==='squad'" v-model="selection" aria-label="比赛名单"><option value="">全部名单</option><option>预计首发</option><option>预计替补</option><option>未进大名单</option></select>
       <span>{{visible.length}} 名球员</span>
     </div>
     <div v-if="tab==='ins'" class="ins-note">
@@ -98,8 +114,8 @@ onMounted(load)
     <div class="player-grid">
       <button v-for="p in visible" :key="p.english" class="player-card" @click="open(p)">
         <img v-if="pic(p.name)||p.photo" :src="pic(p.name)||p.photo" alt="" loading="lazy"/>
-        <span v-else class="portrait">{{p.name.slice(0,1)}}</span>
-        <span class="player-main"><strong>{{p.name}}</strong><small>{{p.role}} · #{{p.number||'—'}}</small>
+        <span v-else class="portrait" aria-hidden="true">{{p.number||p.pos}}</span>
+        <span class="player-main"><strong>{{p.name}} <small v-if="p.availability" class="absence">{{p.availability}}</small></strong><small>{{p.role}} · #{{p.number||'—'}} {{p.group}}</small>
           <small v-if="tab==='ins'&&p.post">@{{p.post.handle}} · {{p.post.dateBeijing}}</small>
           <small v-else>{{p.loan||p.english}}</small></span>
         <span class="overall"><b>{{p.ovr||'—'}}</b><small>{{p.pos}}</small></span>
@@ -111,12 +127,15 @@ onMounted(load)
         <button class="close" aria-label="关闭球员能力卡" @click="dialog?.close()"><X/></button>
         <div class="profile-head">
           <img v-if="pic(selected.name)" :src="pic(selected.name)" :alt="selected.name"/>
-          <span v-else class="portrait">{{selected.name.slice(0,1)}}</span>
+          <span v-else class="portrait">{{selected.number||selected.pos}}</span>
           <div><span>{{[selected.role,selected.foot,selected.nationality].filter(Boolean).join(' · ')}}</span>
             <h2 id="profile-name">{{selected.name}}</h2><small>{{selected.english}} <template v-if="selected.ca">· CA {{selected.ca}} · PA {{selected.pa}}</template></small>
             <div v-if="selected.loan" class="loan-label">外租 · {{selected.loan}}</div></div>
           <b v-if="selected.ovr" class="profile-ovr">{{selected.ovr}}<small>OVR</small></b>
         </div>
+        <p><b class="absence">{{selected.availability}}</b> {{selected.group}} <span v-if="selected.dob"> · {{age(selected.dob)}} 岁</span>
+          <span v-if="selected.value!=null"> · 德转身价 {{selected.value*100}} 万欧元（2026 年 12 月档案）</span>
+          <a v-if="selected.ca" href="https://fm27database.wiki/clubs/man-city/" target="_blank" rel="noopener"> · FM27</a></p>
         <section v-if="!selected.stats.length">暂无细分能力档案</section>
         <div v-else class="radar">
           <svg viewBox="0 0 240 212" role="img" :aria-label="selected.labels.join('、')+'能力图'">

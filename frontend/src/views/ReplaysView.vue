@@ -1,12 +1,23 @@
 <script setup lang="ts">
 // 射门起终点来自比赛事件，接应、防守与扑救只作动画示意。
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, nextTick } from 'vue'
 import { CirclePlay, Clapperboard, RotateCcw, Trophy, ExternalLink } from '@lucide/vue'
 import archive from '../assets/matches.json'
-import { getJson } from '../api'
-import type { Goal, Page, ReplayMatch } from '../types'
+import {recent,presetFor,opponent,score,beijing,title,matchGoals} from '../domain/matches'
+import type { Goal, ReplayMatch } from '../types'
 import { eventName } from '../types'
 const games=ref<ReplayMatch[]>([]), game=ref<ReplayMatch>(), goal=ref<Goal>()
+const loaded=ref(false)
+const feed=computed(()=>JSON.stringify({results:games.value.map(m=>presetFor(m)).filter(Boolean)}))
+const filmId=computed(()=>game.value?.official?.city&&game.value?.official?.opp?`espn-${game.value.external_id}`:story.value?.id)
+const dates:Record<string,string>={'inter-2023':'2023/06/11 03:00','madrid-2023':'2023/05/18 03:00','qpr-2012':'2012/05/13 22:00'}
+function metadata(m:typeof archive[number]){
+  return dates[m.id]?`北京时间 ${dates[m.id]} · ${m.meta.split(' · ').slice(1).join(' · ')}`:m.meta
+}
+function choose(m:ReplayMatch,i:number){
+  if(game.value?.id!==m.id)loaded.value=false
+  game.value=m;goal.value=goals(m)[i];story.value=report(m);clip.value=i;take.value++
+}
 const props=defineProps<{classic?:boolean}>()
 const saved=archive.filter(m=>m.category===(props.classic?'classic':'recent'))
 const ids:Record<string,string>={'401878732':'newcastle-2026','401879199':'hull-2026','401878742':'chelsea-2026','401915285':'barcelona-2026'}
@@ -17,13 +28,15 @@ const clip=ref<string|number>(0)
 const detail=ref<HTMLElement>()
 const cue=computed(()=>story.value && typeof clip.value==='number'?story.value.goals[clip.value]:undefined)
 function select(m:typeof archive[number], key:number|string){
+  if(story.value?.id!==m.id)loaded.value=false
   game.value=undefined;goal.value=undefined;story.value=m;clip.value=key;take.value++
 }
-function reveal(){
-  if(matchMedia('(max-width:930px)').matches)detail.value?.scrollIntoView({block:'start'})
+async function reveal(){
+  await nextTick()
+  detail.value?.scrollIntoView({block:'start',behavior:'smooth'})
 }
 const busy=ref(true), error=ref(false), take=ref(0)
-const goals=(m:ReplayMatch)=>m.events.filter(e=>e.scoringPlay || /^goal(?:-|$)/.test(e.type))
+const goals=matchGoals
 const shot=computed(()=>{
   const e=goal.value
   if(!e) return
@@ -59,12 +72,13 @@ async function load(){
   busy.value=true;error.value=false
   try {
     if(props.classic){select(saved[0],0);return}
-    const data=await getJson<Page<ReplayMatch>>('matches/?status=finished&page_size=10')
+    const data=await recent()
     games.value=data.results
     const first=games.value.find(m=>report(m)||goals(m).length)
     if(first){
       const full=report(first)
-      if(full)select(full,0)
+      if(first.official?.city&&first.official.opp&&goals(first).length)choose(first,0)
+      else if(full)select(full,0)
       else play(first,goals(first)[0])
     }
   }catch{error.value=true;select(saved[0],0)}finally{busy.value=false}
@@ -80,36 +94,51 @@ onMounted(load)
       <aside @click="reveal">
         <button v-if="error" @click="load">网络异常，当前为历史档案 · 重试</button>
         <section v-for="a in classic||error?saved:[]" :key="a.id">
-          <small>{{a.meta.split(' · ')[0]}}</small>
+          <small>{{metadata(a).split(' · ')[0]}}</small>
           <h3>{{a.title}} <b>{{a.score}}</b></h3>
           <button v-for="(g,i) in a.goals" :key="i" :aria-pressed="story?.id===a.id&&clip===i" @click="select(a,i)">
             <CirclePlay/>{{g.minute}} {{g.scorer}} <small>{{g.score}}</small>
           </button>
         </section>
         <section v-for="m in games" :key="m.id">
-          <small>{{new Date(m.kickoff).toLocaleDateString('zh-CN')}} · {{m.competition}}</small>
-          <h3>曼城 {{m.city_score}} : {{m.opponent_score}} {{report(m)?.opponent||m.opponent_zh||m.opponent_en}}</h3>
-          <button v-for="(g,i) in report(m)?.goals" :key="i" :aria-pressed="story?.id===ids[m.external_id]&&clip===i" @click="select(report(m)!,i)">
+          <small>北京时间 {{beijing(m.kickoff)}} · {{m.competition}}</small>
+          <h3>{{title(m)}} <b>{{score(m)}}</b></h3>
+          <button v-for="(g,i) in !goals(m).length?report(m)?.goals:[]" :key="i" :aria-pressed="story?.id===ids[m.external_id]&&clip===i" @click="select(report(m)!,i)">
             <CirclePlay/>{{g.minute}} {{g.scorer}} <small>{{g.team==='city'?'曼城':'对手'}}</small>
           </button>
-          <button v-for="e in report(m)?[]:goals(m)" :key="e.id" :aria-pressed="e===goal" @click="play(m,e)">
-            <CirclePlay/>{{e.minute}} {{eventName(e.participants?.[0])||'进球'}}<small>{{!e.team_id?'':e.team_id==='382'?'曼城':'对手'}}</small>
+          <button v-for="(e,i) in goals(m)" :key="e.id" :aria-pressed="e===goal&&i===clip" @click="choose(m,i)">
+            <CirclePlay/>{{e.minute}} {{eventName(e.participants?.[0])||'进球'}}{{e.type==='own-goal'?'（乌龙 OG）':''}}<small>{{!e.team_id?'':e.team_id==='382'?'曼城':opponent(m)}}得分</small>
           </button>
           <small v-if="!report(m)&&!goals(m).length">{{m.city_score||m.opponent_score?'暂无进球详情':'本场无进球'}}</small>
         </section>
       </aside>
-      <section v-if="story" ref="detail" class="viewer">
-        <h2>{{story.title}} <strong>{{story.score}}</strong></h2>
-        <p class="replay-note">{{story.meta}} · {{story.formation}}</p>
-        <iframe class="review-film" :src="`/strategy.html?review=${story.id}#${clip}:${take}`" title="双方战术跑位示意" tabindex="-1"/>
-        <div class="film-bar">
-          <button :aria-pressed="!!cue" @click="select(story,typeof clip==='number'?clip:0)" aria-label="重新播放"><RotateCcw/>{{cue?`${cue.minute} ${cue.scorer}`:'进球回放'}}</button>
-          <button :aria-pressed="clip==='in'" @click="select(story,'in')">有球</button>
-          <button :aria-pressed="clip==='out'" @click="select(story,'out')">无球</button>
+      <section v-if="filmId" ref="detail" class="viewer">
+        <h2>{{game?title(game):story?.title}} <strong>{{game?score(game):story?.score}}</strong></h2>
+        <p class="replay-note">{{game?'北京时间 '+beijing(game.kickoff)+' · '+game.competition:story&&metadata(story)}} · 跑位与球高为示意还原</p>
+        <div class="film-shell">
+          <div v-if="!loaded" class="skeleton" role="status">正在载入双方阵容…</div>
+          <iframe :key="filmId" class="review-film" :data-feed="feed" :src="`/strategy.html?review=${filmId}#${clip}:${take}`" title="双方战术跑位示意" @load="loaded=true"/>
         </div>
+        <div class="film-bar">
+          <button :aria-pressed="typeof clip==='number'" @click="clip=goal&&game?goals(game).indexOf(goal):typeof clip==='number'?clip:0;take++" aria-label="重新播放"><RotateCcw/>进球回放</button>
+          <button :aria-pressed="clip==='in'" @click="clip='in';take++">有球</button>
+          <button :aria-pressed="clip==='out'" @click="clip='out';take++">无球</button>
+          <RouterLink v-if="game" :to="`/studio?match=${game.external_id}`">载入首发</RouterLink>
+        </div>
+        <p v-if="goal&&typeof clip==='number'">{{goal.minute}} {{eventName(goal.participants?.[0])}} {{goal.type==='own-goal'?'乌龙 OG':goal.participants?.[1]?' · 助攻 '+eventName(goal.participants[1]):''}}</p>
+        <p v-else-if="cue">{{cue.minute}} {{cue.scorer}} · {{cue.assist}}</p>
+        <template v-if="story">
         <p class="analysis">{{clip==='in'?story.attack:clip==='out'?story.defend:story.note}}</p>
         <ul><li v-for="point in story.points" :key="point">{{point}}</li></ul>
         <a class="classic-link" v-if="story.link" :href="story.link" target="_blank" rel="noopener">{{story.source}}<ExternalLink/></a>
+        </template>
+        <template v-if="game">
+          <a class="classic-link" :href="`https://www.espn.com/soccer/match/_/gameId/${game.external_id}`" target="_blank" rel="noopener">ESPN <ExternalLink/></a>
+          <details v-for="side in game.is_home?(['city','opp'] as const):(['opp','city'] as const)" :key="side">
+            <summary>{{side==='city'?'曼城':opponent(game)}} · {{game.official?.[side]?.formation}} · 首发与替补</summary>
+            <p v-for="e in game.official?.[side]?.entries" :key="e.player.id">{{e.is_starter?'首发':'替补'}} · {{e.number}} {{eventName({id:e.player.external_id,name:e.player.name_en})}} {{game.events.find(s=>s.type==='substitution'&&s.participants?.[0]?.id===e.player.external_id)?.minute}}</p>
+          </details>
+        </template>
       </section>
       <section v-else-if="game && goal" ref="detail" class="viewer">
         <h2>{{goal.minute}} {{eventName(goal.participants?.[0])||'进球'}}<button aria-label="重新播放" @click="take++"><RotateCcw/></button></h2>
