@@ -1774,7 +1774,11 @@ function buildReplay(preset, goal, boardNames) {
     const city = goal.team === "city";
     // Y(d): pitch y at d% from the goal being attacked (City attacks up).
     const Y = (d) => (city ? d : 100 - d);
-    const goalPt = { x: city ? 55 : 45, y: Y(1.6) };
+    // ESPN 双方都面向 X=100 进攻，转为曼城攻上、对手攻下的竖版球场。
+    const e = goal.event;
+    const measured = e && [e.fieldPositionX,e.fieldPositionY,e.fieldPosition2X,e.fieldPosition2Y]
+        .every(n=>Number.isFinite(n)&&n>=0&&n<=100) && e.fieldPosition2X===100;
+    const goalPt = { x: measured ? Y(e.fieldPosition2Y) : city ? 55 : 45, y: Y(1.6) };
     const gkName = city
         ? (preset.opponents[0]?.name ?? "门将")
         : (preset.players[0]?.name ?? "门将");
@@ -1782,7 +1786,8 @@ function buildReplay(preset, goal, boardNames) {
     const assistNominal = assist ? nominalPos(preset, assist) : null;
     const assistSide = (assistNominal?.x ?? (city ? 16 : 84)) < 50 ? -1 : 1;
     // Where the finish happens, by kind.
-    const shotPt = kind === "header" || kind === "corner" || kind === "cross"
+    const shotPt = measured ? {x:Y(e.fieldPositionY),y:Y(100-e.fieldPositionX)}
+        : kind === "header" || kind === "corner" || kind === "cross"
         ? { x: 47, y: Y(11) }
         : kind === "cutback"
             ? { x: 50, y: Y(17) }
@@ -1811,8 +1816,8 @@ function buildReplay(preset, goal, boardNames) {
     const desc = goal.desc ?? `${scorer}完成破门`;
     const finishVerb = kind === "header" || kind === "corner"
         ? `${scorer}跃起头球攻门`
-        : kind === "owngoal" || kind === "freekick"
-            ? `${scorer}头球解围，球却飞向自家球门`
+        : kind === "owngoal"
+            ? `${scorer}触球后，球进入本方球门 · OG`
             : kind === "cutin"
                 ? `${scorer}内切晃开角度，起脚射门`
                 : `${scorer}起脚射门`;
@@ -1837,7 +1842,16 @@ function buildReplay(preset, goal, boardNames) {
         }
         return actors;
     };
-    if (kind === "rebound" || kind === "deflect") {
+    if (e) {
+        const origin = assist ? sourcePt : scorerStart;
+        push(`${goal.minute} ${scorer} · ${measured?'射门位置来自 ESPN':'射门位置示意'} · 跑位和球高为示意`,
+            origin, 0, 0, baseActors(scorerStart, origin, gkStart), 1200);
+        push(assist ? `${assist}助攻，${scorer}接应` : goal.ownGoal ? "乌龙球 · OG" : `${scorer}准备射门`,
+            {x:(origin.x+shotPt.x)/2,y:(origin.y+shotPt.y)/2},0,0,
+            baseActors({x:(scorerStart.x+shotPt.x)/2,y:(scorerStart.y+shotPt.y)/2},origin,gkStart),850);
+        push(finishVerb, shotPt, 0, shotH, baseActors(shotPt, origin, gkEnd), 650);
+    }
+    else if (kind === "rebound" || kind === "deflect") {
         const firstShot = { x: 50, y: Y(6.5) };
         push(desc, sourcePt, 0, 0.35, baseActors(scorerStart, sourcePt, gkStart), 1150);
         push(kind === "rebound" ? "第一下攻门被挡出，球弹回禁区" : "射门发生折射，门将措手不及", firstShot, 0.42, 0.5, baseActors({ x: (scorerStart.x + shotPt.x) / 2, y: (scorerStart.y + shotPt.y) / 2 }, sourcePt, { x: 47, y: Y(5) }), 800);
@@ -4677,7 +4691,7 @@ function captureFrame() {
     positions: positions, phase: state.board.phase,
     ball: { x: bp.x, y: bp.y }, ballH: ballHeight(),
     drawings: state.board.drawings[state.board.phase].map(function (d) {
-      return { id: uid(), kind: d.kind,
+      return { ...d, id: uid(),
         points: d.points.map(function (pt) { return { x: pt.x, y: pt.y }; }) };
     })
   });
@@ -6845,7 +6859,7 @@ PRESETS.splice(PRESETS.findIndex(m=>m.predicted),1,fixture);
 BENCHES[fixture.id]={city:bench(fixture.bench.city),opp:bench(fixture.bench.opp),
   sourceUrl:fixture.sourceUrl||fixture.matchUrl,sourceLabel:fixture.sourceLabel||'赛前阵容推演',note:fixture.note};
 const forecastKey=fixture.id+':'+fixture.revision;
-const forecastLabel=()=>Date.now()>=Date.parse(fixture.kickoff)?'赛前存档':'赛前预测';
+const forecastLabel=()=>!incoming.next||Date.now()>=Date.parse(fixture.kickoff)?'赛前存档':'赛前预测';
 const stages=[
   ['build','出球','门将短传','short-gk',['short-gk','pivot-drop','direct-long-ball']],
   ['keep','控球','中场组织','possession-325',['possession-325','box-midfield','switch-side','wingbacks-352']],
@@ -7959,7 +7973,7 @@ const studio = (() => {
     const valid=p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&Math.abs(p.x)<=200&&Math.abs(p.y)<=200;
     if(typeof b.formation!=='string'||typeof b.oppFormation!=='string'||b.players.length>16||b.opponents.length>16)throw Error('阵型数据无效');
     if(b.pool&&(!Array.isArray(b.pool)||b.pool.some(p=>!p||typeof p.name!=='string'||typeof p.role!=='string'||!Number.isFinite(p.number))))throw Error('名单无效');
-    const validList=list=>Array.isArray(list)&&list.every(d=>['free','pass','run'].includes(d.kind)&&Array.isArray(d.points)&&d.points.every(valid));
+    const validList=list=>Array.isArray(list)&&list.every(d=>['free','pass','run'].includes(d.kind)&&Array.isArray(d.points)&&d.points.length&&d.points.every(valid));
     const ids=new Set();
     if(b.vacancies)for(const team of ['city','opp']){
       const slots=b.vacancies[team];
