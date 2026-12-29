@@ -9,6 +9,7 @@ from django.utils import timezone
 from football.models import Match, SyncState
 from . import api_football, espn, studio
 from .lineups import digest
+from .predictions import predict_upcoming
 
 
 class SyncError(Exception):
@@ -16,11 +17,28 @@ class SyncError(Exception):
 
 
 def next_check(source, now):
-    """默认来源每天北京时间 08:00 更新，付费源只在手动选择时使用。"""
+    """每日八点，比赛前两个窗口及赛后补查。"""
     local = timezone.localtime(now)
     if source in ("studio", espn.SOURCE):
         morning = local.replace(hour=8, minute=0, second=0, microsecond=0)
-        return morning if local < morning else morning + timedelta(days=1)
+        due = morning if local < morning else morning + timedelta(days=1)
+        if source == espn.SOURCE:
+            games = Match.objects.filter(source=source, status__in=["scheduled", "live"],
+                                         kickoff__gt=now-timedelta(minutes=135),
+                                         kickoff__lt=due+timedelta(hours=24))
+            for kickoff in games.values_list("kickoff", flat=True):
+                for minutes in (-1440, -180, 135):
+                    window = kickoff + timedelta(minutes=minutes)
+                    if now < window < due:
+                        due = window
+            # 加时、延迟完赛或详情晚到时，再给当场一次补查机会。
+            recent = Match.objects.filter(source=source, kickoff__lte=now-timedelta(minutes=135),
+                                          kickoff__gt=now-timedelta(minutes=300),
+                                          status__in=["scheduled", "live", "finished"],
+                                          data_fetched_at__isnull=True)
+            for kickoff in recent.values_list("kickoff", flat=True):
+                due = min(due, kickoff + timedelta(minutes=300))
+        return due
     scheduled = local.replace(hour=local.hour // 8 * 8, minute=0, second=0, microsecond=0)
     due = scheduled + timedelta(hours=8)
     matches = Match.objects.filter(source=source, status__in=[Match.Status.SCHEDULED, Match.Status.LIVE],
@@ -57,6 +75,7 @@ def run(source, *, due_only=False, dry_run=False):
                 created = studio.sync_files(*payload) if not due_only or signature != locked.file_digest else 0
             elif source == espn.SOURCE:
                 created = espn.apply(*payload)
+                created += predict_upcoming()
             else:
                 created = api_football.apply(*payload)
             locked.last_success = now
@@ -72,6 +91,6 @@ def run(source, *, due_only=False, dry_run=False):
         reason = type(exc).__name__
         if not dry_run:
             SyncState.objects.update_or_create(
-                source=source, defaults={"last_error": reason, "next_check": next_check(source, now)},
+                source=source, defaults={"last_error": reason, "next_check": min(next_check(source, now), now + timedelta(hours=2))},
             )
         raise SyncError(f"{source}: {reason}，本次写入已回滚，保留上次成功数据。") from None

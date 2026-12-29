@@ -212,3 +212,10 @@ class SyncState(models.Model):
     next_check = models.DateTimeField(null=True)
     file_digest = models.CharField(max_length=64, blank=True)
     last_error = models.CharField(max_length=120, blank=True)
+
+
+class FeedSnapshot(models.Model):
+    """每个公开数据源独立保留最近一次可用结果，媒体按比赛分开。"""
+    key = models.CharField(primary_key=True, max_length=128)
+    data = models.JSONField()
+    checked_at = models.DateTimeField(auto_now=True)

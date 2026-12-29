@@ -3,6 +3,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from football.services.sync import SyncError, run
+from football.services.feeds import refresh
 
 
 class Command(BaseCommand):
@@ -25,5 +26,9 @@ class Command(BaseCommand):
                 self.stdout.write(f"{name}: {result}")
             except SyncError as exc:
                 errors.append(str(exc))
+                result = "error"
+            if name == "espn" and not options["dry_run"]:
+                for message in refresh(retry_only=result == "skip"):
+                    self.stdout.write(message)
         if errors:
             raise CommandError("; ".join(errors))

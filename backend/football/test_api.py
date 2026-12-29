@@ -37,6 +37,24 @@ class FootballApiTests(APITestCase):
         SquadPlayer.objects.create(squad=squad, player=cls.players[11], role="SUB", is_starter=False)
         return squad
 
+    def test_forecast_replaces_unavailable_starter_and_reuses_snapshot(self):
+        from .services.predictions import predict_upcoming
+        match = Match.objects.create(source="espn", external_id="forecast", kickoff=self.now + timedelta(days=2),
+                                     competition="Cup", opponent_en="Next", is_home=True)
+        for slot, grid in zip(self.squad.entries.order_by("pk"), layout("4-3-3")):
+            slot.grid = grid
+            slot.save(update_fields=["grid"])
+        Injury.objects.create(match=match, player=self.players[2], kind="suspension", source="espn", external_id="1")
+        self.assertEqual(predict_upcoming(), 1)
+        self.assertEqual(predict_upcoming(), 0)
+        result = self.client.get("/api/squad/current/?kind=predicted").json()
+        self.assertEqual(result["match"]["id"], match.pk)
+        starters = {e["player"]["id"] for e in result["entries"] if e["is_starter"]}
+        self.assertEqual(len(starters), 11)
+        self.assertNotIn(self.players[2].pk, starters)
+        self.assertIn(self.players[11].pk, starters)
+        self.assertTrue(self.squad.entries.filter(player=self.players[2]).exists())
+
     def test_current_squad_distinguishes_revision_side_and_prediction(self):
         upcoming = Match.objects.create(source="studio", external_id="2", kickoff=self.now + timedelta(days=1),
                                         opponent_zh="对方", competition="联赛", is_home=True)

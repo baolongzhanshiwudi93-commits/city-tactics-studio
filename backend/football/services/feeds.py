@@ -1,0 +1,192 @@
+"""低频公开资料同步。每个来源独立失败，页面请求不访问第三方。"""
+import json
+import os
+import re
+import unicodedata
+from datetime import datetime, timedelta
+from html.parser import HTMLParser
+from http.client import HTTPException
+from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.request import Request, urlopen
+
+from django.utils import timezone
+
+from football.models import FeedSnapshot, Match, Player, SyncState
+from .lineups import layout
+
+SOURCES = {
+    "Sports Mole": "https://www.sportsmole.co.uk/football/man-city/",
+    "The Stats Zone": "https://www.thestatszone.com/football/english-premier-league",
+}
+
+
+def fetch(url, headers=None):
+    identity = {"User-Agent": "CityTacticsStudio/1.0 (+https://city-tactics-studio.vercel.app/)",
+                "Accept": "text/html"}
+    with urlopen(Request(url, headers=headers or identity), timeout=12) as response:
+        raw = response.read(4_000_001)
+        if len(raw) > 4_000_000:
+            raise ValueError("oversized")
+        return raw.decode("utf8")
+
+
+class Article(HTMLParser):
+    def __init__(self, html):
+        super().__init__()
+        self.links, self.text, self.published = [], [], ""
+        self.article_time = ""
+        self.paragraph = None
+        self.feed(html)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "p":
+            self.paragraph = []
+        if tag == "a" and attrs.get("href"):
+            self.links.append(attrs["href"])
+        if tag == "meta" and attrs.get("property") == "article:published_time":
+            self.published = attrs.get("content", "")
+        if tag == "time" and attrs.get("data-local-datetime") == "datetime" and not self.article_time:
+            self.article_time = attrs.get("datetime", "")
+
+    def handle_data(self, text):
+        if self.paragraph is not None:
+            self.paragraph.append(text)
+
+    def handle_endtag(self, tag):
+        if tag == "p" and self.paragraph is not None:
+            self.text.append(" ".join("".join(self.paragraph).split()))
+            self.paragraph = None
+
+
+def normalize(name):
+    return re.sub("[^a-z]", "", unicodedata.normalize("NFKD", name.lower()))
+
+
+def parse_lineup(page, players, kickoff):
+    """两个来源按右至左排出每条线；只接受能唯一对应到当期球员的名字。"""
+    published = datetime.fromisoformat(page.published or page.article_time)
+    if timezone.is_naive(published):
+        raise ValueError("missing timezone")
+    if not kickoff - timedelta(days=5) <= published < kickoff:
+        raise ValueError("date")
+    names = {}
+    for p in players:
+        for name in {p.name_en, p.name_en.split()[-1]}:
+            names.setdefault(normalize(name), set()).add(p.external_id)
+    # 主客顺序不固定。双方的候选名单中只有曼城应能唯一对应到整个一队。
+    matches = []
+    for text in page.text:
+        candidate = re.search(r"predicted XI(?: \([\d-]+\))?\s*:\s*([^:<>]{5,220})$", text, re.I)
+        if not candidate:
+            continue
+        rows = [[name.strip() for name in row.split(",")] for row in candidate[1].split(";")]
+        if all(len(names.get(normalize(n), ())) == 1 for row in rows for n in row):
+            matches.append(rows)
+    if len(matches) != 1:
+        raise ValueError("missing or ambiguous XI")
+    rows = matches[0]
+    code = "-".join(str(len(row)) for row in rows[1:])
+    layout(code)
+    ids = []
+    for row in rows:
+        for name in reversed(row):
+            ids.append(next(iter(names[normalize(name)])))
+    if len(ids) != 11 or len(set(ids)) != 11 or not any(p.external_id == ids[0] and p.position == "GK" for p in players):
+        raise ValueError("invalid XI")
+    return {"formation": code, "xi": ids, "published": published.date().isoformat()}
+
+
+def read_press(match, publisher, players):
+    index = SOURCES[publisher]
+    rival = normalize(match.opponent_en)
+    aliases = {"tottenhamhotspur": "spurs", "manchesterunited": "manutd", "wolverhamptonwanderers": "wolves",
+               "nottinghamforest": "nottmforest", "brightonhovealbion": "brighton"}
+    opponents = {rival, aliases.get(rival, rival), re.sub("(united|city|hotspur|fc)$", "", rival)}
+    for href in Article(fetch(index)).links:
+        url = urljoin(index, href)
+        parts = urlsplit(url)
+        if parts.scheme != "https" or parts.netloc != urlsplit(index).netloc:
+            continue
+        slug = parts.path.rsplit("/", 1)[-1]
+        if not ("predicted-xis" in slug or "preview-team-news-prediction" in slug):
+            continue
+        pair = normalize(slug.split("-preview")[0].split("-injury")[0])
+        if not any(pair == (f"mancityvs{r}" if match.is_home else f"{r}vsmancity") for r in opponents):
+            continue
+        result = parse_lineup(Article(fetch(url)), players, match.kickoff)
+        return {**result, "publisher": publisher, "url": url}
+    return None
+
+
+def ratings():
+    html = fetch("https://fm27database.wiki/clubs/man-city/")
+    block = re.search(r'id="club-roster-json">(.+?)</script>', html, re.S)
+    if not block:
+        raise ValueError("FM roster")
+    rows = json.loads(block[1])["p"]
+    result = {normalize(p["n"]): {"ca": p["ca"], "pa": str(p["pa"])} for p in rows
+              if isinstance(p.get("ca"), int) and 0 < p["ca"] <= 200}
+    if len(result) < 11:
+        raise ValueError("FM incomplete")
+    return result
+
+
+def instagram(handle):
+    """仅使用获授权的 Meta Business Discovery，普通账号或无权限时保留快照。"""
+    account = os.environ["IG_BUSINESS_ID"]
+    if not account.isdecimal() or not re.fullmatch(r"[A-Za-z0-9_.]+", handle):
+        raise ValueError("invalid profile")
+    fields = "business_discovery.username(%s){media.limit(1){permalink,timestamp,caption,like_count,media_type}}" % handle
+    data = json.loads(fetch(f"https://graph.facebook.com/v25.0/{account}?{urlencode({'fields': fields})}",
+                            {"Authorization": "Bearer " + os.environ["IG_ACCESS_TOKEN"]}))
+    post = data["business_discovery"]["media"]["data"][0]
+    if not re.fullmatch(r"https://www\.instagram\.com/(p|reel)/[\w-]+/?", post["permalink"]):
+        raise ValueError("invalid post")
+    stamp = timezone.localtime(datetime.fromisoformat(post["timestamp"]))
+    return {"handle": handle, "url": post["permalink"], "dateBeijing": stamp.strftime("%Y-%m-%d %H:%M"),
+            "summary": post.get("caption", "")[:160], "likes": post.get("like_count"), "kind": post["media_type"]}
+
+
+def refresh(*, retry_only=False):
+    now = timezone.now()
+    # 资料源故障仅额外补查一次，不重拉 ESPN 或反复轮询未发表的文章。
+    if retry_only and not SyncState.objects.filter(pk="feeds", next_check__lte=now).exists():
+        return []
+    messages = []
+    failures = []
+
+    def update(key, read, age):
+        if FeedSnapshot.objects.filter(pk=key, checked_at__gt=now-age).exists():
+            return
+        try:
+            value = read()
+            if value:
+                FeedSnapshot.objects.update_or_create(pk=key, defaults={"data": value})
+            messages.append(f"{key}: {'ok' if value else 'pending'}")
+        except (OSError, HTTPException, ValueError, TypeError, IndexError, KeyError, AttributeError) as error:
+            failures.append(key)
+            messages.append(f"{key}: {type(error).__name__}")
+
+    upcoming = Match.objects.filter(source="espn", status="scheduled", kickoff__gt=now,
+                                    kickoff__lte=now+timedelta(days=3)).order_by("kickoff")[:2]
+    players = list(Player.objects.filter(source="espn", in_city_roster=True))
+    for match in upcoming:
+        for publisher in SOURCES:
+            update(f"press:{match.external_id}:{publisher}", lambda: read_press(match, publisher, players),
+                   timedelta(hours=3 if retry_only else 2))
+    update("ratings", ratings, timedelta(days=7))
+    if os.getenv("IG_ACCESS_TOKEN") and os.getenv("IG_BUSINESS_ID"):
+        for handle in os.getenv("IG_HANDLES", "").split(","):
+            if handle:
+                update(f"ins:{handle}", lambda: instagram(handle), timedelta(hours=23))
+    if not os.getenv("IG_ACCESS_TOKEN") or not os.getenv("IG_BUSINESS_ID"):
+        messages.append("ins: not connected")
+    state = {"last_error": ", ".join(failures)[:120], "next_check": None}
+    if failures and not retry_only:
+        state["next_check"] = now + timedelta(hours=2)
+    if not failures:
+        state["last_success"] = now
+    SyncState.objects.update_or_create(pk="feeds", defaults=state)
+    return messages

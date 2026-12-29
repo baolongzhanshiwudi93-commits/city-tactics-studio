@@ -13,6 +13,7 @@ from django.test import TestCase, override_settings
 from .models import Formation, Injury, Match, Player, Squad, SquadPlayer, SyncState, TacticsBoard
 from .services import api_football, espn, studio, sync
 from .services.lineups import layout
+from .services.feeds import Article, parse_lineup, refresh
 
 
 class DemoTests(TestCase):
@@ -63,12 +64,42 @@ class SnapshotTests(TestCase):
 
 
 class SyncTests(TestCase):
-    def test_daily_window_does_not_change_on_match_day(self):
+    def test_daily_window_and_post_match_check(self):
         morning = timezone.localtime().replace(hour=8, minute=0, second=0, microsecond=0)
         Match.objects.create(source="espn", external_id="7", kickoff=morning + timedelta(hours=2),
                              competition="Cup", opponent_en="Test", is_home=False)
         self.assertEqual(sync.next_check("espn", morning - timedelta(minutes=1)), morning)
-        self.assertEqual(sync.next_check("espn", morning), morning + timedelta(days=1))
+        self.assertEqual(sync.next_check("espn", morning), morning + timedelta(hours=4, minutes=15))
+        self.assertEqual(sync.next_check("espn", morning-timedelta(hours=2)), morning-timedelta(hours=1))
+        self.assertEqual(sync.next_check("espn", morning+timedelta(hours=5)), morning+timedelta(hours=7))
+        self.assertEqual(sync.next_check("espn", morning+timedelta(hours=7)), morning+timedelta(days=1))
+
+    def test_media_window_and_name_resolution(self):
+        players = [Player(external_id=str(i), name_en="City "+name, position="MF" if i else "GK")
+                   for i, name in enumerate("ABCDEFGHIJK")]
+        now = timezone.now()
+        page = Article(f'<time datetime="{(now+timedelta(days=1)).isoformat()}"></time>'
+                       f'<time data-local-datetime="datetime" datetime="{now.isoformat()}"></time>'
+                       '<p><strong>Predicted XI (4-2-3-1):</strong> A; B,C,D,E; F,G; H,I,J; K</p>'
+                       '<p>Predicted XI: Q; W; D</p>')
+        self.assertEqual(parse_lineup(page, players, now+timedelta(days=1))["xi"][1:5], ["4", "3", "2", "1"])
+        with self.assertRaises(ValueError):
+            parse_lineup(page, players, now+timedelta(days=6))
+        with self.assertRaises(ValueError):
+            parse_lineup(page, players+[Player(name_en="Other F", external_id="20")], now+timedelta(hours=1))
+
+    @patch("football.services.feeds.ratings", side_effect=OSError)
+    def test_feed_failure_retries_once_and_preserves_data(self, read):
+        from .models import FeedSnapshot
+        FeedSnapshot.objects.create(key="ratings", data={"saved": 1})
+        FeedSnapshot.objects.update(checked_at=timezone.now()-timedelta(days=8))
+        refresh()
+        self.assertEqual(refresh(retry_only=True), [])
+        SyncState.objects.filter(pk="feeds").update(next_check=timezone.now())
+        refresh(retry_only=True)
+        self.assertEqual(refresh(retry_only=True), [])
+        self.assertEqual(read.call_count, 2)
+        self.assertEqual(FeedSnapshot.objects.get().data, {"saved": 1})
 
     @patch.object(espn, "get")
     def test_espn_daily_import_and_failure(self, get):

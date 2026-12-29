@@ -9,9 +9,10 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
-from .models import Match, Player, Squad, SyncState, TacticsBoard
+from .models import FeedSnapshot, Match, Player, Squad, SyncState, TacticsBoard
 from .serializers import BoardSerializer, InjurySerializer, PlayerSerializer, ReplayMatchSerializer, SquadSerializer
 from .services.queries import city_players, current_injuries, current_squad
+from .services.predictions import press_predictions
 
 
 class ListPagination(PageNumberPagination):
@@ -31,6 +32,16 @@ class SquadViewSet(PublicViewSet):
     pagination_class = None
 
     @action(detail=False, methods=["get"])
+    def updates(self, request):
+        """公开成功时间和计划窗口，不公开内部报错或配置。"""
+        result = {s.source: {"success": s.last_success, "due": s.next_check, "failed": bool(s.last_error)}
+                  for s in SyncState.objects.filter(source__in=["espn", "feeds"])}
+        result["ratings"] = FeedSnapshot.objects.filter(pk="ratings").values_list("checked_at", flat=True).first()
+        result["instagram"] = FeedSnapshot.objects.filter(pk__startswith="ins:").order_by(
+            "-checked_at").values_list("checked_at", flat=True).first()
+        return Response(result)
+
+    @action(detail=False, methods=["get"])
     def current(self, request):
         kind = request.query_params.get("kind", Squad.Kind.OFFICIAL)
         if kind not in Squad.Kind.values:
@@ -41,6 +52,7 @@ class SquadViewSet(PublicViewSet):
         sync = SyncState.objects.filter(pk=squad.match.source).first()
         return Response({
             **self.get_serializer(squad).data,
+            "press_predictions": press_predictions(squad),
             "last_success": sync.last_success if sync else None,
             "sync_failed": bool(sync and sync.last_error),
         })
@@ -50,6 +62,11 @@ class PlayerViewSet(mixins.ListModelMixin, PublicViewSet):
     serializer_class = PlayerSerializer
     filter_backends = [filters.SearchFilter]
     search_fields = ["name_zh", "name_en"]
+
+    @action(detail=False, methods=["get"])
+    def profiles(self, request):
+        rows = FeedSnapshot.objects.filter(pk="ratings") | FeedSnapshot.objects.filter(pk__startswith="ins:")
+        return Response({r.key: {"data": r.data, "checked_at": r.checked_at} for r in rows})
 
     def get_queryset(self):
         position = self.request.query_params.get("position")

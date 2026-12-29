@@ -1,7 +1,8 @@
 name: City daily data
 on:
   schedule:
-    - cron: '0 0 * * *'
+    # 每两小时检查窗口；非比赛日只在北京时间 08:00 后抓一次。
+    - cron: '12 */2 * * *'
   workflow_dispatch:
 permissions:
   contents: read
@@ -26,9 +27,17 @@ jobs:
       - name: 每日同步正式名单和比赛事件
         env:
           CITY_DATABASE_URL: ${{ secrets.CITY_DATABASE_URL }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          IG_BUSINESS_ID: ${{ secrets.IG_BUSINESS_ID }}
+          TRIGGER: ${{ github.event_name }}
         run: |
           test -n "$CITY_DATABASE_URL"
           export DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')"
           python manage.py migrate --check
-          python manage.py sync_football --source espn
-          python manage.py clearsessions
+          export IG_HANDLES="$(python -c 'import json; print(",".join(p["post"]["handle"] for p in json.load(open("../frontend/src/assets/profiles.json"))["players"]))')"
+          if [ "$TRIGGER" = "schedule" ]; then
+            python manage.py sync_football --source espn --due
+          else
+            python manage.py sync_football --source espn
+          fi
+          if [ "$(date -u +%H)" = "00" ]; then python manage.py clearsessions; fi
