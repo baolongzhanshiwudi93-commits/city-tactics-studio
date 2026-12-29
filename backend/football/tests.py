@@ -13,7 +13,7 @@ from django.test import TestCase, override_settings
 from .models import Formation, Injury, Match, Player, Squad, SquadPlayer, SyncState, TacticsBoard
 from .services import api_football, espn, studio, sync
 from .services.lineups import layout
-from .services.feeds import Article, parse_lineup, refresh
+from .services.feeds import Article, parse_lineup, refresh, save_report
 
 
 class DemoTests(TestCase):
@@ -100,6 +100,24 @@ class SyncTests(TestCase):
         self.assertEqual(refresh(retry_only=True), [])
         self.assertEqual(read.call_count, 2)
         self.assertEqual(FeedSnapshot.objects.get().data, {"saved": 1})
+
+    def test_absence_belongs_to_matching_team_and_game(self):
+        match = Match.objects.create(source="espn", external_id="7", kickoff=timezone.now()+timedelta(days=1),
+                                     competition="Cup", opponent_en="Test", is_home=False)
+        players = [Player.objects.create(source="espn", external_id=str(i), name_en="City "+name,
+                                         position="MF" if i else "GK") for i, name in enumerate("ABCDEFGHIJKL")]
+        html = (f'<meta property="article:published_time" content="{timezone.now().isoformat()}">'
+                '<p>Out: City A (illness)</p><p>Doubtful: None</p><p>Predicted XI: Other</p>'
+                '<p>Out: City L (suspended)</p><p>Doubtful: None</p><p>Predicted XI: A; B,C,D,E; F,G; H,I,J; K</p>')
+        def ingest(page):
+            report = parse_lineup(Article(page), players, match.kickoff)
+            save_report("press:7:Sports Mole", dict(report, publisher="Sports Mole"), match, players)
+        ingest(html)
+        ingest(html.replace("City L (suspended)", "unknown"))
+        self.assertEqual(Injury.objects.get().player, players[-1])
+        self.assertEqual(Injury.objects.get().kind, "suspension")
+        ingest(html.replace("City L (suspended)", "None"))
+        self.assertFalse(Injury.objects.exists())
 
     @patch.object(espn, "get")
     def test_espn_daily_import_and_failure(self, get):

@@ -1,0 +1,148 @@
+<script setup lang="ts">
+// 一线队、外租名单、球员数据与最近 Ins 快照集中在球队资料中。
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { Activity, ArrowUpRight, Search, Users, X } from '@lucide/vue'
+import { getJson } from '../api'
+import { playerName, positionName } from '../types'
+import type { Page, Player } from '../types'
+import roster from '../assets/profiles.json'
+
+type Group = { title:string; items:{label:string;value:number|null;max:number}[] }
+type Post = { handle:string; profileUrl:string; url:string; dateBeijing:string; summary:string; kind:string; likes:number|null }
+type Card = {
+  name:string;number:number;role:string;english:string;nationality:string;loan:string;ovr:number;pos:string;
+  foot:string;stats:number[];labels:string[];features:string[];personality:string;style:string;
+  ca:number;pa:string;dob:string;value:number|null;groups:Group[];post?:Post;position?:string;checked?:string;photo?:string
+}
+const archive=roster as {checked:string;players:Card[]}
+const cards=ref<Card[]>(structuredClone(archive.players)), selected=ref<Card>()
+const route=useRoute(),router=useRouter(),dialog=ref<HTMLDialogElement>()
+function open(p:Card){selected.value=p;dialog.value?.showModal()}
+function close(){
+  selected.value=undefined
+  if(route.query.player)router.replace('/team')
+}
+function openRequested(){
+  const target=cards.value.find(p=>p.name===route.query.player)
+  if(target)open(target)
+}
+watch(()=>route.query.player,openRequested)
+const tab=ref<'squad'|'loans'|'ins'>('squad'), search=ref(''), position=ref('')
+const feeds=ref<Record<string,{data:Record<string,unknown>;checked_at:string}>>({})
+const warning=ref('')
+const avatarFiles=import.meta.glob('../assets/players/*.{jpg,png,webp}',{eager:true,import:'default'}) as Record<string,string>
+const pic=(name:string)=>avatarFiles[`../assets/players/${name}.jpg`]||''
+const norm=(s:string)=>s.normalize('NFKD').toLowerCase().replace(/[^a-z]/g,'')
+const group=(p:Card)=>p.position||(/^(CB|LB|RB|[LR]WB)$/.test(p.pos)?'DF':p.pos.endsWith('M')?'MF':p.pos==='GK'?'GK':'FW')
+const posts=computed(()=>cards.value.filter(p=>p.post))
+const loans=computed(()=>cards.value.filter(p=>p.loan))
+const date=(s:string)=>new Date(s).toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai'})
+const visible=computed(()=>cards.value.filter(p=>(tab.value==='ins'?!!p.post:tab.value==='loans'?!!p.loan:!p.loan)
+  &&(!position.value||group(p)===position.value)
+  &&(!search.value.trim()||`${p.name} ${p.english} ${p.number} ${p.role} ${p.loan}`.toLowerCase().includes(search.value.toLowerCase()))))
+const onlineRating=()=>{
+  const data=feeds.value.ratings?.data
+  for(const p of cards.value){
+    const row=data?.[norm(p.english)] as {ca?:number;pa?:string}|undefined
+    if(row?.ca){p.ca=row.ca;p.pa=row.pa||p.pa;p.ovr=Math.round(row.ca/2)}
+    if(!p.post)continue
+    const update=feeds.value[`ins:${p.post.handle}`]
+    if(update){
+      p.post={...p.post,...update.data}
+      p.checked=date(update.checked_at)
+    }
+  }
+}
+async function load(){
+  const [players,profiles]=await Promise.allSettled([
+    getJson<Page<Player>>('players/?page_size=100'),getJson<Record<string,{data:Record<string,unknown>;checked_at:string}>>('players/profiles/'),
+  ])
+  if(players.status==='fulfilled'&&players.value.results.length>=11){
+    const current=players.value.results.map(p=>{
+      const old=archive.players.find(c=>norm(c.english)===norm(p.name_en))
+      const base:Card=old||{name:playerName(p),english:p.name_en,number:0,role:positionName(p.position),pos:p.position,
+        nationality:p.nationality,loan:'',ovr:0,foot:'',stats:[],labels:[],features:[],personality:'',style:'',
+        ca:0,pa:'',dob:'',value:null,groups:[],photo:p.photo_url}
+      return {...base,position:p.position,number:p.number??0,loan:''}
+    })
+    cards.value=[...current,...archive.players.filter(p=>p.loan&&!current.some(c=>c.name===p.name))]
+  }else warning.value='名单暂时不可用，显示已存档阵容。'
+  if(profiles.status==='fulfilled'){feeds.value=profiles.value;onlineRating()}
+  else warning.value='在线更新检查失败，显示最近保存的球员资料。'
+  openRequested()
+}
+onMounted(load)
+</script>
+<template>
+  <main class="team-page">
+    <div class="team-heading"><div><small>CLUB OPERATIONS</small><h1><Users/>球队管理</h1></div>
+      <div class="feed-status"><Activity/><span>比赛与名单每日同步</span>
+        <span>FM 能力核对 {{feeds.ratings?new Date(feeds.ratings.checked_at).toLocaleDateString('zh-CN'):archive.checked}}</span></div>
+    </div>
+    <p v-if="warning" class="warning">{{warning}}</p>
+    <nav class="team-tabs" aria-label="球员资料">
+      <button :aria-pressed="tab==='squad'" @click="tab='squad'">一线队 <b>{{cards.length-loans.length}}</b></button>
+      <button :aria-pressed="tab==='loans'" @click="tab='loans'">外租 <b>{{loans.length}}</b></button>
+      <button :aria-pressed="tab==='ins'" @click="tab='ins'">Ins 跟踪 <b>{{posts.length}}</b></button>
+    </nav>
+    <div class="team-toolbar">
+      <label><Search/><input v-model="search" placeholder="搜索球员、位置或球队" aria-label="搜索球员"/></label>
+      <select v-model="position" aria-label="筛选位置"><option value="">全部位置</option><option v-for="p in ['GK','DF','MF','FW']" :key="p" :value="p">{{p}}</option></select>
+      <span>{{visible.length}} 名球员</span>
+    </div>
+    <div v-if="tab==='ins'" class="ins-note">
+      <Activity/>{{posts.some(p=>p.checked)?'已授权账号按日核对，其他账号显示存档。':`Instagram 历史快照 · ${archive.checked} 核对 · 尚未接入授权更新`}}
+    </div>
+    <small v-if="tab==='loans'">外租档案 · {{archive.checked}}</small>
+    <div class="player-grid">
+      <button v-for="p in visible" :key="p.english" class="player-card" @click="open(p)">
+        <img v-if="pic(p.name)||p.photo" :src="pic(p.name)||p.photo" alt="" loading="lazy"/>
+        <span v-else class="portrait">{{p.name.slice(0,1)}}</span>
+        <span class="player-main"><strong>{{p.name}}</strong><small>{{p.role}} · #{{p.number||'—'}}</small>
+          <small v-if="tab==='ins'&&p.post">@{{p.post.handle}} · {{p.post.dateBeijing}}</small>
+          <small v-else>{{p.loan||p.english}}</small></span>
+        <span class="overall"><b>{{p.ovr||'—'}}</b><small>{{p.pos}}</small></span>
+      </button>
+      <p v-if="!visible.length" class="empty">没有符合条件的球员</p>
+    </div>
+    <dialog ref="dialog" class="profile-dialog" aria-labelledby="profile-name" @click.self="dialog?.close()" @close="close">
+      <article v-if="selected" class="profile">
+        <button class="close" aria-label="关闭球员能力卡" @click="dialog?.close()"><X/></button>
+        <div class="profile-head">
+          <img v-if="pic(selected.name)" :src="pic(selected.name)" :alt="selected.name"/>
+          <span v-else class="portrait">{{selected.name.slice(0,1)}}</span>
+          <div><span>{{[selected.role,selected.foot,selected.nationality].filter(Boolean).join(' · ')}}</span>
+            <h2 id="profile-name">{{selected.name}}</h2><small>{{selected.english}} <template v-if="selected.ca">· CA {{selected.ca}} · PA {{selected.pa}}</template></small>
+            <div v-if="selected.loan" class="loan-label">外租 · {{selected.loan}}</div></div>
+          <b v-if="selected.ovr" class="profile-ovr">{{selected.ovr}}<small>OVR</small></b>
+        </div>
+        <section v-if="!selected.stats.length">暂无细分能力档案</section>
+        <div v-else class="radar">
+          <svg viewBox="0 0 240 212" role="img" :aria-label="selected.labels.join('、')+'能力图'">
+            <polygon v-for="r in [25,50,75,100]" :key="r" :points="selected.stats.map((_,i)=>{const a=(-Math.PI/2)+i*Math.PI/3;return `${120+Math.cos(a)*r},${106+Math.sin(a)*r}`}).join(' ')" class="radar-grid"/>
+            <polygon :points="selected.stats.map((v,i)=>{const a=(-Math.PI/2)+i*Math.PI/3,r=v*1.0;return `${120+Math.cos(a)*r},${106+Math.sin(a)*r}`}).join(' ')" class="radar-value"/>
+            <text v-for="(label,i) in selected.labels" :key="label" :x="120+Math.cos(-Math.PI/2+i*Math.PI/3)*99" :y="106+Math.sin(-Math.PI/2+i*Math.PI/3)*99" text-anchor="middle">{{label}}</text>
+          </svg>
+        </div>
+        <div class="six-stats"><div v-for="(label,i) in selected.labels" :key="label"><span>{{label}}</span><b>{{selected.stats[i]}}</b></div></div>
+        <section v-for="group in selected.groups" :key="group.title" class="fm-group">
+          <h3>{{group.title}}</h3><div class="fm-grid">
+            <div v-for="item in group.items" :key="item.label" class="fm-attribute">
+              <span>{{item.label}}</span><b>{{item.value??'—'}}</b>
+              <meter v-if="item.value!==null" :min="1" :max="item.max" :value="item.value"/>
+            </div>
+          </div>
+        </section>
+        <section v-if="selected.style" class="traits"><h3>球员特点</h3><p>{{selected.style}}</p><div><span v-for="f in selected.features" :key="f">{{f}}</span></div><small>细分属性档案 · {{archive.checked}}</small></section>
+        <section v-if="selected.post" class="post-block">
+          <h3>最近 Ins <small>({{selected.checked||archive.checked}} 核对)</small></h3>
+          <a :href="selected.post.profileUrl" target="_blank" rel="noopener">@{{selected.post.handle}} <ArrowUpRight/></a>
+          <p>{{selected.post.dateBeijing}} · {{selected.post.kind}} <template v-if="selected.post.likes!=null">· {{selected.post.likes.toLocaleString()}} 赞</template></p>
+          <p>{{selected.post.summary}}</p>
+          <a :href="selected.post.url" target="_blank" rel="noopener">打开原帖 <ArrowUpRight/></a>
+        </section>
+      </article>
+    </dialog>
+  </main>
+</template>

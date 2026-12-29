@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 应用外壳，业务页面由路由加载。
 import { RouterLink, RouterView } from 'vue-router'
-import { Activity, Clapperboard, PanelsTopLeft, Waypoints } from '@lucide/vue'
+import { Activity, Clapperboard, PanelsTopLeft, Waypoints, Trophy, Users, CalendarDays } from '@lucide/vue'
 import { useStudioStore } from './stores/studio'
 const studio = useStudioStore()
 </script>
@@ -12,12 +12,15 @@ const studio = useStudioStore()
       <span><strong>曼城战术板</strong><small>CITY TACTICS STUDIO</small></span>
     </RouterLink>
     <nav aria-label="主导航">
-      <RouterLink to="/"><PanelsTopLeft :size="17" />战术工作台</RouterLink>
-      <RouterLink to="/replays"><Clapperboard :size="17" />进球回放</RouterLink>
-      <RouterLink to="/status" class="status-link" title="服务状态"><Activity :size="17" /><span>服务状态</span></RouterLink>
+      <RouterLink to="/"><CalendarDays/>赛前预测</RouterLink>
+      <RouterLink to="/classics"><Trophy/>经典回顾</RouterLink>
+      <RouterLink to="/replays"><Clapperboard/>近期回顾</RouterLink>
+      <RouterLink to="/studio" :class="{'router-link-exact-active':$route.name==='lab'}"><PanelsTopLeft/>玩家自定义</RouterLink>
+      <RouterLink to="/team"><Users/>球队管理</RouterLink>
     </nav>
-    <span class="daily-badge" :class="{warn:studio.squad?.sync_failed}"><i></i>{{ studio.squad?.last_success ?
-      '更新于 ' + new Date(studio.squad.last_success).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}) : '每日更新' }}</span>
+    <RouterLink to="/status" class="daily-badge" title="服务状态" aria-label="服务状态" :class="{warn:studio.squad?.sync_failed}"><Activity/>
+      <span>{{ studio.squad?.last_success ? '阵容 ' + new Date(studio.squad.last_success).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}) : '服务状态' }}</span>
+    </RouterLink>
   </header>
-  <RouterView />
+  <RouterView :key="$route.path" />
 </template>

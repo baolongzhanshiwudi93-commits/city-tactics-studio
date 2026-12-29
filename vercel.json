@@ -11,6 +11,10 @@
       "outputDirectory": "dist",
       "rewrites": [
         { "source": "/replays", "destination": "/index.html" },
+        { "source": "/classics", "destination": "/index.html" },
+        { "source": "/studio", "destination": "/index.html" },
+        { "source": "/team", "destination": "/index.html" },
+        { "source": "/lab", "destination": "/index.html" },
         { "source": "/status", "destination": "/index.html" }
       ]
     }

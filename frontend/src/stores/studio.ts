@@ -2,7 +2,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { ApiError, getJson } from '../api'
-import { assign, clone, newBoard, phasePoints, replacePlayer, validateBoard } from '../domain/tactics'
+import { assign, clone, newBoard, phasePoints, referenceBoard, replacePlayer, simulation, validateBoard } from '../domain/tactics'
 import type { Board, Injury, Page, Phase, Player, Preset, Squad } from '../types'
 
 export const useStudioStore = defineStore('studio', () => {
@@ -13,13 +13,29 @@ export const useStudioStore = defineStore('studio', () => {
   const history = ref<Board[]>([]), future = ref<Board[]>([]), localSaved = ref(false)
   const custom = ref<{ name: string; board: Board }[]>([])
   const chosen = computed(() => board.value?.xi.find(p => p.player.id === selectedId.value))
+  const reference = ref(false), sourceIndex = ref(0)
+  const press = computed(()=>squad.value?.press_predictions?.[sourceIndex.value])
+  const display = computed(()=>reference.value && squad.value ? referenceBoard(squad.value,press.value) : board.value)
+  const live = computed(()=>display.value && simulation(display.value))
+  function viewForecast(online:boolean) {
+    selectedId.value=null; pendingOut.value=null; reference.value=online
+  }
+  function useReference() {
+    if (!reference.value || !display.value || !squad.value) return
+    const copy = validateBoard(clone(display.value),squad.value)
+    remember(); board.value=copy; viewForecast(false); notice.value='已复制到我的预测，可撤销。'
+  }
   // 改选球员时取消之前的换人意图，避免替补换错人。
   watch(selectedId, id => {
     if (pendingOut.value !== id) pendingOut.value = null
   }, { flush: 'sync' })
   let request = 0
   let gesture: Board | null = null
-  function key() { return `city-vue-board-v1:${squad.value?.id}` }
+  function oldKey() { return `city-vue-board-v1:${squad.value?.id}` }
+  function key() {
+    const q=squad.value
+    return q?.kind==='predicted' ? `city-personal-v1:${q.match.source}:${q.match.external_id}` : oldKey()
+  }
   function saveLocal() {
     if (!board.value || !squad.value) return
     try {
@@ -41,19 +57,35 @@ export const useStudioStore = defineStore('studio', () => {
       if (id !== request) return
       if (result.status === 'rejected') throw result.reason
       const changed = squad.value?.id !== result.value.id
+      if (squad.value?.match.id!==result.value.match.id || squad.value?.kind!==nextKind) {
+        viewForecast(nextKind==='predicted'); sourceIndex.value=0
+      } else if(nextKind==='predicted'){
+        const reports=result.value.press_predictions??[]
+        const index=reports.findIndex(r=>r.publisher===press.value?.publisher)
+        sourceIndex.value=index<0?reports.length:index
+      }
       const initial = newBoard(result.value)
       squad.value = result.value
       if (changed || !board.value) {
         selectedId.value = null; pendingOut.value = null; history.value = []; future.value = []
         board.value = initial; custom.value = []; localSaved.value = false
         try {
-          const saved = localStorage.getItem(key())
+          const saved = localStorage.getItem(key()) ?? localStorage.getItem(oldKey())
           if (saved) board.value = validateBoard(JSON.parse(saved), result.value)
-          const presets = JSON.parse(localStorage.getItem(`${key()}:presets`) || '[]')
+          const presets = JSON.parse(localStorage.getItem(`${key()}:presets`) ?? localStorage.getItem(`${oldKey()}:presets`) ?? '[]')
           if (Array.isArray(presets)) custom.value = presets.slice(0, 12).map(item => ({
             name: String(item.name).slice(0, 30), board: validateBoard(item.board, result.value),
           }))
-        } catch { notice.value = '旧草稿与当前名单不一致，已载入当前阵容。' }
+        } catch {
+          // 名单变动时保留旧文件，以免下一次自动保存丢失玩家的预测。
+          try {
+            for (const suffix of ['',':presets']) {
+              const raw=localStorage.getItem(key()+suffix)
+              if(raw) localStorage.setItem(`${key()}:backup:${Date.now()}${suffix}`,raw)
+            }
+          } catch { localSaved.value=false }
+          notice.value = '旧草稿与当前名单不一致，已载入当前阵容。'
+        }
       }
       if (roster.status === 'fulfilled') players.value = roster.value.results
       if (absences.status === 'fulfilled') injuries.value = absences.value.results
@@ -61,7 +93,9 @@ export const useStudioStore = defineStore('studio', () => {
     } catch (exc) {
       if (id !== request) return
       if (squad.value && squad.value.kind !== nextKind) { board.value = null; squad.value = null }
-      error.value = exc instanceof ApiError ? exc.message : '暂时连不上数据服务，请稍后重试。'
+      error.value = exc instanceof ApiError && exc.status === 404 && nextKind === 'predicted'
+        ? '下一场的赛程或首发资料还不完整，暂时无法预测。可切换到正式阵容。'
+        : exc instanceof ApiError ? exc.message : '暂时连不上数据服务，请稍后重试。'
     } finally { if (id === request) loading.value = false }
   }
   function remember(before?: Board) {
@@ -71,10 +105,13 @@ export const useStudioStore = defineStore('studio', () => {
     future.value = []
   }
   function startMove() { gesture = board.value ? clone(board.value) : null }
-  function finishMove() {
+  function finishMove(ball = false) {
     if (board.value && gesture && JSON.stringify(gesture) !== JSON.stringify(board.value)) {
       remember(gesture)
-      board.value.settings[board.value.phase].preset = 'custom'
+      if (!ball) {
+        delete board.value.anchors[board.value.phase]
+        board.value.settings[board.value.phase].preset = 'custom'
+      }
       saveLocal()
     }
     gesture = null
@@ -93,6 +130,7 @@ export const useStudioStore = defineStore('studio', () => {
     if (!board.value) return
     const xi = assign(board.value.xi, code)
     remember(); board.value.formation = code; board.value.xi = xi
+    board.value.anchors = {}
     for (const phase of Object.keys(board.value.positions) as Phase[]) {
       const cfg = board.value.settings[phase]
       if (cfg.preset === 'custom') cfg.preset = 'balanced'
@@ -102,6 +140,7 @@ export const useStudioStore = defineStore('studio', () => {
   function preset(value: Preset) {
     if (!board.value) return
     remember()
+    delete board.value.anchors[board.value.phase]
     const cfg = board.value.settings[board.value.phase]
     cfg.preset = value
     board.value.positions[board.value.phase] = phasePoints(board.value.xi, board.value.phase, value, cfg.width)
@@ -109,6 +148,7 @@ export const useStudioStore = defineStore('studio', () => {
   function width(value: number) {
     if (!board.value) return
     remember()
+    delete board.value.anchors[board.value.phase]
     const cfg = board.value.settings[board.value.phase]
     if (cfg.preset !== 'custom') {
       cfg.width = value
@@ -149,6 +189,7 @@ export const useStudioStore = defineStore('studio', () => {
     remember(); board.value = next; pendingOut.value = null; notice.value = '战术文件已导入。'
   }
   return { squad, board, players, injuries, loading, error, notice, selectedId, kind, pendingOut,
+    reference, sourceIndex, press, display, live, viewForecast, useReference,
     history, future, chosen, custom, localSaved, load, remember, startMove, finishMove, undo, redo,
     setPhase, formation, preset, width, swap, reset, savePreset, restorePreset, importBoard }
 })

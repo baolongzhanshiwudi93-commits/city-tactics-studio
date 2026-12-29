@@ -1,61 +1,136 @@
 <script setup lang="ts">
-// 只把明确提供的射门坐标投影到球场，不推断整段跑动轨迹。
+// 射门起终点来自比赛事件，接应、防守与扑救只作动画示意。
 import { ref, computed, onMounted } from 'vue'
-import { CirclePlay, Clapperboard, RotateCcw } from '@lucide/vue'
+import { CirclePlay, Clapperboard, RotateCcw, Trophy, ExternalLink } from '@lucide/vue'
+import archive from '../assets/matches.json'
 import { getJson } from '../api'
 import type { Goal, Page, ReplayMatch } from '../types'
+import { eventName } from '../types'
 const games=ref<ReplayMatch[]>([]), game=ref<ReplayMatch>(), goal=ref<Goal>()
+const props=defineProps<{classic?:boolean}>()
+const saved=archive.filter(m=>m.category===(props.classic?'classic':'recent'))
+const ids:Record<string,string>={'401878732':'newcastle-2026','401879199':'hull-2026','401878742':'chelsea-2026','401915285':'barcelona-2026'}
+const report=(m:ReplayMatch)=>saved.find(a=>a.id===ids[m.external_id] &&
+  a.score=== (m.is_home?`${m.city_score} - ${m.opponent_score}`:`${m.opponent_score} - ${m.city_score}`))
+const story=ref<typeof archive[number]>()
+const clip=ref<string|number>(0)
+const detail=ref<HTMLElement>()
+const cue=computed(()=>story.value && typeof clip.value==='number'?story.value.goals[clip.value]:undefined)
+function select(m:typeof archive[number], key:number|string){
+  game.value=undefined;goal.value=undefined;story.value=m;clip.value=key;take.value++
+}
+function reveal(){
+  if(matchMedia('(max-width:930px)').matches)detail.value?.scrollIntoView({block:'start'})
+}
 const busy=ref(true), error=ref(false), take=ref(0)
 const goals=(m:ReplayMatch)=>m.events.filter(e=>e.scoringPlay || /^goal(?:-|$)/.test(e.type))
 const shot=computed(()=>{
   const e=goal.value
   if(!e) return
   const points=[e.fieldPositionX,e.fieldPositionY,e.fieldPosition2X,e.fieldPosition2Y]
-  if(!points.every(p=>typeof p==='number'&&p>=0&&p<=100))return
-  const [x,y,u,v]=points as number[]
-  return {'--sx':`${y}%`,'--sy':`${100-x}%`,'--ex':`${v}%`,'--ey':`${100-u}%`}
+  const measured=points.every(p=>typeof p==='number'&&p>=0&&p<=100)
+  const [x,y,u,v]=measured ? points as number[] : [85,45,100,52]
+  const dx=v<50?-1:1
+  const side=y<50?1:-1
+  const dir=u>=50?1:-1
+  const clamp=(n:number)=>Math.min(91,Math.max(9,n))
+  const sx=y,sy=100-x,ex=v,ey=100-u
+  const actor=(role:string,label:string,px:number,py:number,moveX:number,moveY:number)=>({
+    role,label,style:{left:`${px}%`,top:`${py}%`,'--run-x':`${moveX}cqw`,'--run-y':`${moveY}cqh`},
+  })
+  const kickerX=clamp(sx-side*4), kickerY=clamp(sy+dir*5)
+  const passX=side===1?81:19,passY=clamp(sy+dir*22)
+  const helper=eventName(e.participants?.[1])
+  const actors=[
+    actor('scorer',eventName(e.participants?.[0])||'射手',kickerX,kickerY,-side*7,dir*12),
+    actor('keeper','门将',50+dx*6,ey+dir*4,-dx*6,0),
+    actor('defender','后卫',clamp(kickerX+side*15),clamp(kickerY-dir*5),side*8,dir*7),
+    actor('defender','后卫',side===1?73:27,clamp(kickerY+dir*6),side*5,dir*10),
+    actor('support','接应',side===1?24:76,clamp(kickerY+dir*18),-side*6,dir*12),
+  ]
+  if(helper) actors.push(actor('passer',helper,passX,passY,0,dir*4))
+  return {measured,actors,helper,sx,sy,ex,ey,passX,passY,style:{
+    '--sx':`${sx}%`,'--sy':`${sy}%`,'--ex':`${ex}%`,'--ey':`${ey}%`,
+    '--px':`${helper?passX:sx-side*7}%`,'--py':`${helper?passY:sy+dir*12}%`,
+  }}
 })
-function play(m:ReplayMatch,e:Goal){game.value=m;goal.value=e;take.value++}
+function play(m:ReplayMatch,e:Goal){story.value=undefined;game.value=m;goal.value=e;take.value++}
 async function load(){
   busy.value=true;error.value=false
   try {
-    const data=await getJson<Page<ReplayMatch>>('matches/?status=finished&page_size=100')
-    games.value=data.results.filter(m=>goals(m).length)
-    const first=games.value[0]
-    if(first)play(first,goals(first)[0])
-  }catch{error.value=true}finally{busy.value=false}
+    if(props.classic){select(saved[0],0);return}
+    const data=await getJson<Page<ReplayMatch>>('matches/?status=finished&page_size=10')
+    games.value=data.results
+    const first=games.value.find(m=>report(m)||goals(m).length)
+    if(first){
+      const full=report(first)
+      if(full)select(full,0)
+      else play(first,goals(first)[0])
+    }
+  }catch{error.value=true;select(saved[0],0)}finally{busy.value=false}
 }
 onMounted(load)
 </script>
 <template>
   <main class="replays">
-    <h1><Clapperboard/>进球回放 <a class="classic-link" href="https://mellow-hotteok-7c739c.netlify.app/" target="_blank" rel="noopener">经典战术板</a></h1>
+    <h1><Trophy v-if="classic"/><Clapperboard v-else/>{{classic?'经典回顾':'近期回顾'}} <small>{{classic?'战术档案':'最近 10 场 · ESPN'}}</small></h1>
     <div v-if="busy" class="skeleton"></div>
-    <button v-else-if="error" @click="load">暂时无法读取回放，点击重试</button>
-    <p v-else-if="!games.length">暂无进球事件</p>
+    <p v-else-if="!classic&&!games.length&&!error">暂无完赛记录</p>
     <template v-else>
-      <aside>
-        <section v-for="m in games" :key="m.id">
-          <small>{{new Date(m.kickoff).toLocaleDateString('zh-CN')}} · {{m.competition}}</small>
-          <h3>曼城 {{m.city_score}} : {{m.opponent_score}} {{m.opponent_zh||m.opponent_en}}</h3>
-          <button v-for="e in goals(m)" :key="e.id" :aria-pressed="e===goal" @click="play(m,e)">
-            <CirclePlay/>{{e.minute}} {{e.participants?.[0]?.name||'进球'}}<small>{{!e.team_id?'':e.team_id==='382'?'曼城':'对手'}}</small>
+      <aside @click="reveal">
+        <button v-if="error" @click="load">网络异常，当前为历史档案 · 重试</button>
+        <section v-for="a in classic||error?saved:[]" :key="a.id">
+          <small>{{a.meta.split(' · ')[0]}}</small>
+          <h3>{{a.title}} <b>{{a.score}}</b></h3>
+          <button v-for="(g,i) in a.goals" :key="i" :aria-pressed="story?.id===a.id&&clip===i" @click="select(a,i)">
+            <CirclePlay/>{{g.minute}} {{g.scorer}} <small>{{g.score}}</small>
           </button>
         </section>
+        <section v-for="m in games" :key="m.id">
+          <small>{{new Date(m.kickoff).toLocaleDateString('zh-CN')}} · {{m.competition}}</small>
+          <h3>曼城 {{m.city_score}} : {{m.opponent_score}} {{report(m)?.opponent||m.opponent_zh||m.opponent_en}}</h3>
+          <button v-for="(g,i) in report(m)?.goals" :key="i" :aria-pressed="story?.id===ids[m.external_id]&&clip===i" @click="select(report(m)!,i)">
+            <CirclePlay/>{{g.minute}} {{g.scorer}} <small>{{g.team==='city'?'曼城':'对手'}}</small>
+          </button>
+          <button v-for="e in report(m)?[]:goals(m)" :key="e.id" :aria-pressed="e===goal" @click="play(m,e)">
+            <CirclePlay/>{{e.minute}} {{eventName(e.participants?.[0])||'进球'}}<small>{{!e.team_id?'':e.team_id==='382'?'曼城':'对手'}}</small>
+          </button>
+          <small v-if="!report(m)&&!goals(m).length">{{m.city_score||m.opponent_score?'暂无进球详情':'本场无进球'}}</small>
+        </section>
       </aside>
-      <section v-if="game && goal" class="viewer">
-        <h2>{{goal.minute}} {{goal.participants?.[0]?.name}} · 射门示意<button aria-label="重新播放" @click="take++"><RotateCcw/></button></h2>
+      <section v-if="story" ref="detail" class="viewer">
+        <h2>{{story.title}} <strong>{{story.score}}</strong></h2>
+        <p class="replay-note">{{story.meta}} · {{story.formation}}</p>
+        <iframe class="review-film" :src="`/strategy.html?review=${story.id}#${clip}:${take}`" title="双方战术跑位示意" tabindex="-1"/>
+        <div class="film-bar">
+          <button :aria-pressed="!!cue" @click="select(story,typeof clip==='number'?clip:0)" aria-label="重新播放"><RotateCcw/>{{cue?`${cue.minute} ${cue.scorer}`:'进球回放'}}</button>
+          <button :aria-pressed="clip==='in'" @click="select(story,'in')">有球</button>
+          <button :aria-pressed="clip==='out'" @click="select(story,'out')">无球</button>
+        </div>
+        <p class="analysis">{{clip==='in'?story.attack:clip==='out'?story.defend:story.note}}</p>
+        <ul><li v-for="point in story.points" :key="point">{{point}}</li></ul>
+        <a class="classic-link" v-if="story.link" :href="story.link" target="_blank" rel="noopener">{{story.source}}<ExternalLink/></a>
+      </section>
+      <section v-else-if="game && goal" ref="detail" class="viewer">
+        <h2>{{goal.minute}} {{eventName(goal.participants?.[0])||'进球'}}<button aria-label="重新播放" @click="take++"><RotateCcw/></button></h2>
+        <p class="replay-note">{{shot?.helper ? `${shot.helper} 传球 · ` : ''}}{{shot?.measured?'射门坐标来自比赛记录，跑位为示意':'缺少射门坐标，位置及跑位为示意'}}</p>
         <div class="pitch">
           <div class="field-markings"><div class="half-line"></div><div class="center-circle"></div>
             <div class="penalty top"><i></i><b></b></div><div class="penalty bottom"><i></i><b></b></div></div>
-          <div v-if="shot" :key="take" class="shot" :style="shot">
-            <svg viewBox="0 0 100 100" preserveAspectRatio="none"><line :x1="goal.fieldPositionY" :y1="100-goal.fieldPositionX!"
-              :x2="goal.fieldPosition2Y" :y2="100-goal.fieldPosition2X!"/></svg>
+          <div v-if="shot" :key="take" class="shot" :class="{away:goal.team_id && goal.team_id!=='382'}" :style="shot.style">
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+              <line v-if="shot.helper" :x1="shot.passX" :y1="shot.passY" :x2="shot.sx" :y2="shot.sy"/>
+              <line :x1="shot.sx" :y1="shot.sy" :x2="shot.ex" :y2="shot.ey"/>
+            </svg>
+            <span v-for="(actor,i) in shot.actors" :key="i" class="replay-player" :class="actor.role" :style="actor.style" :aria-label="actor.label">
+              <span v-if="actor.role==='scorer'||actor.role==='passer'">{{actor.label}}</span>
+            </span>
             <i class="football"></i><b>GOAL!</b>
           </div>
           <div v-else class="no-shot">本次进球暂无射门坐标</div>
         </div>
       </section>
+      <p v-else>本组比赛暂无可播放的进球事件。</p>
     </template>
   </main>
 </template>

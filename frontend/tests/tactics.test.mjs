@@ -1,7 +1,7 @@
 // 用两种数据源的位置标签验证反复切阵、换人和草稿导入。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { assign, newBoard, phasePoints, replacePlayer, shapes, validateBoard } from '../src/domain/tactics.ts'
+import { assign, moveBall, newBoard, phasePoints, referenceBoard, replacePlayer, shapes, simulation, validateBoard } from '../src/domain/tactics.ts'
 import { phases, presets } from '../src/types.ts'
 
 function squad(predicted = false) {
@@ -10,10 +10,36 @@ function squad(predicted = false) {
     : ['G','LB','CD-L','CD-R','RB','LM','RM','AM-L','AM','AM-R','F']
   const positions = ['GK','DF','DF','DF','DF','MF','MF','FW','MF','FW','FW','GK','FW']
   return { formation: '4-2-3-1', entries: positions.map((position,i) => ({
-    player: { id:i+1, position }, role:roles[i] || 'SUB', is_starter:i<11,
+    player: { id:i+1, external_id:String(i+1), position }, role:roles[i] || 'SUB', is_starter:i<11,
     x:i<11 ? 50 : null, y:i<11 ? 90-i*7 : null,
   })) }
 }
+
+test('媒体阵容和自己修改的阵容相互隔离',()=>{
+  const input=squad(), copy=structuredClone(input)
+  const report={formation:'4-2-3-1',xi:['12','2','3','4','5','6','7','8','9','10','13']}
+  const ref=referenceBoard(input,report)
+  const personal=validateBoard(structuredClone(ref),input)
+  assert.equal(personal.xi.at(-1).player.id,13)
+  personal.positions.build[13].x=1
+  assert.notEqual(ref.positions.build[13].x,1)
+  assert.deepEqual(input,copy)
+  assert.throws(()=>referenceBoard(input,{...report,xi:report.xi.slice(1)}))
+})
+
+test('旧草稿兼容，随球联动可逆，换人后仍保留原始站位',()=>{
+  const input=squad(), old=newBoard(input)
+  delete old.motion;delete old.anchors
+  const board=validateBoard(old,input), before=structuredClone(board.positions)
+  const start=board.ball
+  board.motion.opponent=true
+  moveBall(board,{x:85,y:18})
+  assert.notDeepEqual(before,board.positions)
+  assert.equal(simulation(board).opponents.length,11)
+  const swapped=replacePlayer(board,11,13)
+  moveBall(swapped,start)
+  assert.deepEqual(replacePlayer(swapped,13,11).positions,before)
+})
 
 for (const predicted of [false,true]) {
   test(`${predicted?'预测':'正式'}阵容反复切阵，门将、中卫与中锋不串线`, () => {

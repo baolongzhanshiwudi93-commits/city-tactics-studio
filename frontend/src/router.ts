@@ -1,4 +1,4 @@
-// 战术工作台与服务状态各自保留独立路由。
+// 比赛、个人工作台和球队管理可独立分享。
 import { createRouter, createWebHistory } from 'vue-router'
 import StatusView from './views/StatusView.vue'
 import StudioView from './views/StudioView.vue'
@@ -7,9 +7,14 @@ import ReplaysView from './views/ReplaysView.vue'
 export default createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/', name: 'studio', component: StudioView },
+    { path: '/', name: 'forecast', component: StudioView, props:{ forecast:true } },
+    { path: '/studio', name: 'studio', component: StudioView },
+    { path: '/classics', name: 'classics', component: ReplaysView, props:{ classic:true } },
     { path: '/replays', name: 'replays', component: ReplaysView },
+    { path: '/team', name: 'team', component: () => import('./views/TeamView.vue') },
+    { path: '/lab', name: 'lab', component: () => import('./views/LabView.vue') },
     { path: '/status', name: 'status', component: StatusView },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
+  scrollBehavior:()=>({top:0}),
 })

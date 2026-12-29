@@ -38,4 +38,4 @@ if settings.SERVE_STUDIO:
                             content_type="text/html; charset=utf-8",
                             headers={"Cache-Control": "no-cache"})
 
-    urlpatterns += [path(route, studio) for route in ("", "replays", "status")]
+    urlpatterns += [path(route, studio) for route in ("", "replays", "status", "classics", "team", "lab", "studio")]

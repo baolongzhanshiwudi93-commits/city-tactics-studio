@@ -10,16 +10,21 @@ export interface Entry {
   grid: string | null; x: number | null; y: number | null; baseRole?: string
 }
 export interface Match {
-  id: number; source: string; kickoff: string; competition: string; competition_en: string
+  id: number; source: string; external_id: string; kickoff: string; competition: string; competition_en: string
   opponent_zh: string; opponent_en: string; is_home: boolean; venue: string
   status: string; city_score: number | null; opponent_score: number | null
+}
+export interface PressPrediction {
+  publisher: string; url: string; published: string; formation: string; xi: string[]
 }
 export interface Squad {
   id: number; match: Match; side: string; kind: 'official' | 'predicted'; revision: number
   formation: string; manager: string; captured_at: string; entries: Entry[]
   last_success: string | null; sync_failed: boolean
+  press_predictions?: PressPrediction[]
 }
 export interface Injury {
+  match?: number|null
   id: number; player: Player; kind: string; doubtful: boolean; reason_zh: string; reason_en: string
 }
 export interface Page<T> {
@@ -38,6 +43,8 @@ export type Preset = 'balanced' | 'wide' | 'press' | 'counter' | 'patient'
 export interface Board {
   formation: string; xi: Entry[]; bench: Entry[]; phase: Phase
   positions: Record<Phase, Record<string, Point>>; ball: Point
+  motion: { follow: boolean; strength: number; opponent: boolean }
+  anchors: Partial<Record<Phase, { ball: Point; positions: Record<string, Point> }>>
   layers: { lanes: boolean; routes: boolean; block: boolean }
   settings: Record<Phase, { width: number; preset: Preset | 'custom' }>
 }
@@ -51,6 +58,8 @@ export const presets: { id: Preset; name: string }[] = [
   { id: 'counter', name: '紧凑反击' },
 ]
 // 仅按已核对过的供应商 ID 匹配旧站头像，不用号码猜人。
+export const eventName = (p?: { id?: string | number; name?: string }) =>
+  p && (names[String(p.id)] || p.name)
 const names: Record<string,string> = {
   217092:'多纳鲁马',234878:'迪亚斯',238472:'安德森',265907:'格伊',268641:'恩迪亚耶',
   253989:'哈兰德',298008:'谢尔基',283672:'多库',285450:'恩佐·费尔南德斯',
@@ -58,7 +67,7 @@ const names: Record<string,string> = {
   362211:'胡桑诺夫',250787:'福登',325564:'刘易斯',154595:'科瓦契奇',272512:'艾特·努里',
   328464:'奥赖利',361434:'雷斯',177545:'贝蒂内利',
   382966:'阿兰',395463:'麦卡杜',390094:'布雷思韦特',410320:'桑巴',
-  312953:'奥利弗',413855:'沙博',
+  3129530:'奥利弗',413855:'沙博',
 }
 export const playerName = (p: Player) => p.name_zh || (p.source==='espn' && names[p.external_id]) || p.name_en
 export const positionName = (p: string) => ({ GK: '门将', DF: '后卫', MF: '中场', FW: '前锋', UN: '待确认' }[p] || p)

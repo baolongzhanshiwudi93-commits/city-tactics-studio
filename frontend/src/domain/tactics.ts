@@ -1,5 +1,5 @@
 // 沿用旧战术板的角色匹配代价，通过完整分配保持球员自然位置。
-import type { Board, Entry, Phase, Point, Preset, Squad } from '../types'
+import type { Board, Entry, Phase, Point, Preset, PressPrediction, Squad } from '../types'
 
 export const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 export const clamp = (value: number, min = 4, max = 96) => Math.min(max, Math.max(min, value))
@@ -104,11 +104,72 @@ export function newBoard(squad: Squad): Board {
     positions: Object.fromEntries((['build', 'possession', 'defend', 'transition'] as Phase[])
       .map(phase => [phase, phasePoints(xi, phase)])) as Board['positions'],
     ball: { x: 50, y: 51 },
+    motion: { follow:true, strength:65, opponent:false }, anchors: {},
     settings: Object.fromEntries(['build','possession','defend','transition'].map(k =>
       [k, {width:60, preset:'balanced'}])) as Board['settings'],
     layers: { lanes: false, routes: false, block: false },
   }
 }
+
+// 媒体只提供阵型和名单，坐标按该阵型生成，不能沿用另一套阵容的落点。
+export function referenceBoard(squad: Squad, press?: PressPrediction): Board {
+  if (!press) return newBoard(squad)
+  const byId = new Map(squad.entries.map(p => [p.player.external_id, p]))
+  const layout = slots(press.formation)
+  if (new Set(press.xi).size !== 11 || press.xi.length !== 11 || press.xi.some(id => !byId.has(id))) {
+    throw new Error('预测阵容不完整。')
+  }
+  const xi = press.xi.map((id, i) => ({ ...byId.get(id)!, ...layout[i], is_starter:true }))
+  const bench = squad.entries.filter(p => !press.xi.includes(p.player.external_id))
+    .map(p => ({ ...p, is_starter:false, grid:null, x:null, y:null }))
+  return newBoard({ ...squad, formation:press.formation, entries:[...xi, ...bench] })
+}
+
+const metres = (a:Point,b:Point) => Math.hypot(.68*(a.x-b.x),1.05*(a.y-b.y))
+function shift(p:Point, role:Family, defending:boolean, from:Point, ball:Point, strength:number): Point {
+  const dx = (ball.x-from.x)*strength/100, dy = (ball.y-from.y)*strength/100
+  if (!dx && !dy) return { ...p }
+  const near = 1 - Math.min(metres(p,ball)/46,1)
+  const lateral = role==='gk' ? .13 : defending ? .46+near*.32 : role==='wide' ? .16 : .32+near*.32
+  const vertical = role==='gk' ? .095 : role==='cb' ? .32 : defending ? .32+near*.23 : .51+near*.23
+  // 边线附近逐渐压缩位移，不把同一条线上的球员挤成一个点。
+  const move = (v:number,delta:number,min:number,max:number) => {
+    const space = Math.max(0,delta>0 ? max-v : v-min)
+    return space ? v + space*Math.tanh(delta/space) : v
+  }
+  return { x:move(p.x,dx*lateral,role==='gk'?33:8,role==='gk'?67:92), y:move(p.y,dy*vertical,8,91) }
+}
+
+// 每个阶段始终从同一个基准计算，连续拖动再回原点不产生累计误差。
+export function moveBall(board: Board, point: Point) {
+  const phase = board.phase
+  if (board.motion.follow && board.motion.strength) {
+    const anchor = board.anchors[phase] ??= { ball:{ ...board.ball }, positions:clone(board.positions[phase]) }
+    for (const {player,role} of board.xi) {
+      board.positions[phase][player.id] = shift(anchor.positions[player.id], family(role,player.position),
+        phase==='defend', anchor.ball,point,board.motion.strength)
+    }
+  } else delete board.anchors[phase]
+  board.ball = point
+}
+const block = slots('4-4-2').map(p=>({x:100-p.x, y:100-p.y, role:p.role}))
+export function simulation(board: Board) {
+  const { ball,phase } = board
+  const base = board.anchors[phase]?.ball || ball
+  const opponents = board.motion.opponent ? block.map(p=>shift(p,family(p.role),phase!=='defend',base,ball,board.motion.strength)) : []
+  const spots = board.xi.map(p=>board.positions[phase][p.player.id])
+  const out = spots.filter((_,i)=>board.xi[i].player.position!=='GK')
+  const span = (axis:'x'|'y', factor:number) => {
+    const values = out.map(p=>p[axis])
+    return ((Math.max(...values)-Math.min(...values))*factor).toFixed(1)
+  }
+  const count = (points:Point[]) => points.filter(p=>metres(p,ball)<=15).length
+  const lane = ['左路','左肋','中路','右肋','右路'][clamp(Math.floor(ball.x/20),0,4)]
+  const zone = ball.y<100/3?'前场':ball.y<200/3?'中场':'后场'
+  return { width:span('x',.68), depth:span('y',1.05), area:`${zone} · ${lane}`, opponents,
+    city:count(spots), rival:count(opponents) }
+}
+
 export function replacePlayer(board: Board, outId: number, inId: number): Board {
   const next = clone(board), outIndex = next.xi.findIndex(p => p.player.id === outId)
   const inIndex = next.bench.findIndex(p => p.player.id === inId)
@@ -123,6 +184,10 @@ export function replacePlayer(board: Board, outId: number, inId: number): Board 
   for (const points of Object.values(next.positions)) {
     points[inId] = points[outId]!
     delete points[outId]
+  }
+  for (const anchor of Object.values(next.anchors)) {
+    anchor.positions[inId] = anchor.positions[outId]
+    delete anchor.positions[outId]
   }
   return next
 }
@@ -169,5 +234,14 @@ export function validateBoard(raw: unknown, squad: Squad): Board {
     if (![p.x, p.y].every(n => typeof n === 'number' && n >= 0 && n <= 100)) throw new Error('阵型坐标无效。')
   }
   value.ball = { x: clamp(point.x), y: clamp(point.y) }
+  value.motion = { follow:value.motion?.follow !== false, opponent:value.motion?.opponent === true,
+    strength:Number.isFinite(value.motion?.strength) ? clamp(value.motion.strength,0,100) : 65 }
+  const anchors = value.anchors
+  value.anchors = {}
+  const valid = (p?:Point) => p && Number.isFinite(p.x) && Number.isFinite(p.y) && p.x>=0 && p.x<=100 && p.y>=0 && p.y<=100
+  for (const phase of validPhases) {
+    const a = anchors?.[phase]
+    if (a && valid(a.ball) && value.xi.every(p=>valid(a.positions?.[p.player.id]))) value.anchors[phase] = a
+  }
   return clone(value)
 }

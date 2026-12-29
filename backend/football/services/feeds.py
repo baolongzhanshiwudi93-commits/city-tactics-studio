@@ -9,10 +9,12 @@ from http.client import HTTPException
 from urllib.parse import urlencode, urljoin, urlsplit
 from urllib.request import Request, urlopen
 
+from django.db import transaction
 from django.utils import timezone
 
-from football.models import FeedSnapshot, Match, Player, SyncState
+from football.models import FeedSnapshot, Injury, Match, Player, SyncState
 from .lineups import layout
+from .predictions import predict_upcoming
 
 SOURCES = {
     "Sports Mole": "https://www.sportsmole.co.uk/football/man-city/",
@@ -77,16 +79,16 @@ def parse_lineup(page, players, kickoff):
             names.setdefault(normalize(name), set()).add(p.external_id)
     # 主客顺序不固定。双方的候选名单中只有曼城应能唯一对应到整个一队。
     matches = []
-    for text in page.text:
+    for index, text in enumerate(page.text):
         candidate = re.search(r"predicted XI(?: \([\d-]+\))?\s*:\s*([^:<>]{5,220})$", text, re.I)
         if not candidate:
             continue
         rows = [[name.strip() for name in row.split(",")] for row in candidate[1].split(";")]
         if all(len(names.get(normalize(n), ())) == 1 for row in rows for n in row):
-            matches.append(rows)
+            matches.append((index, rows))
     if len(matches) != 1:
         raise ValueError("missing or ambiguous XI")
-    rows = matches[0]
+    index, rows = matches[0]
     code = "-".join(str(len(row)) for row in rows[1:])
     layout(code)
     ids = []
@@ -95,7 +97,55 @@ def parse_lineup(page, players, kickoff):
             ids.append(next(iter(names[normalize(name)])))
     if len(ids) != 11 or len(set(ids)) != 11 or not any(p.external_id == ids[0] and p.position == "GK" for p in players):
         raise ValueError("invalid XI")
-    return {"formation": code, "xi": ids, "published": published.date().isoformat()}
+    result = {"formation": code, "xi": ids, "published": published.date().isoformat()}
+    if index >= 2:
+        absences = parse_absences(page.text[index-2:index], players)
+        if absences is not None and not any(not r["doubtful"] and r["id"] in ids for r in absences):
+            result["absences"] = absences
+    return result
+
+
+def parse_absences(lines, players):
+    """仅采纳曼城首发紧邻的两段；空名单必须明确写明 None。"""
+    result = []
+    for prefix, line in zip(("Out:", "Doubtful:"), lines, strict=True):
+        if not line.startswith(prefix):
+            return None
+        text = line[len(prefix):].strip()
+        if text.rstrip(".").lower() == "none":
+            continue
+        for item in text.split(","):
+            pair = re.fullmatch(r"(.+?)\s+\(([^()]{1,200})\)\.?", item.strip())
+            if not pair:
+                return None
+            found = [p for p in players if normalize(p.name_en) == normalize(pair[1])]
+            if len(found) != 1 or any(row["id"] == found[0].external_id for row in result):
+                return None
+            reason = pair[2]
+            if re.search("ineligible|cup.tied|personal|international duty", reason, re.I):
+                return None
+            kind = "suspension" if re.search("ban|suspend|suspension", reason, re.I) else (
+                "illness" if re.search("illness|flu|virus", reason, re.I) else "injury")
+            result.append({"id": found[0].external_id, "reason": reason, "kind": kind,
+                           "doubtful": prefix == "Doubtful:"})
+    return result
+
+
+@transaction.atomic
+def save_report(key, value, match, players):
+    """报道修订只更新对应比赛，不删除其他来源的伤停或改动个人阵容。"""
+    if value.get("publisher") == "Sports Mole" and "absences" in value:
+        by_id = {p.external_id: p for p in players}
+        current = []
+        for row in value["absences"]:
+            obj, _ = Injury.objects.update_or_create(
+                source="sports-mole", external_id=match.external_id, player=by_id[row["id"]],
+                defaults={"match": match, "doubtful": row["doubtful"], "kind": row["kind"],
+                          "reason_en": row["reason"]})
+            current.append(obj.pk)
+        Injury.objects.filter(source="sports-mole", match=match).exclude(pk__in=current).delete()
+        predict_upcoming()
+    FeedSnapshot.objects.update_or_create(pk=key, defaults={"data": value})
 
 
 def read_press(match, publisher, players):
@@ -157,12 +207,14 @@ def refresh(*, retry_only=False):
     messages = []
     failures = []
 
-    def update(key, read, age):
+    def update(key, read, age, match=None):
         if FeedSnapshot.objects.filter(pk=key, checked_at__gt=now-age).exists():
             return
         try:
             value = read()
-            if value:
+            if value and match:
+                save_report(key, value, match, players)
+            elif value:
                 FeedSnapshot.objects.update_or_create(pk=key, defaults={"data": value})
             messages.append(f"{key}: {'ok' if value else 'pending'}")
         except (OSError, HTTPException, ValueError, TypeError, IndexError, KeyError, AttributeError) as error:
@@ -175,7 +227,7 @@ def refresh(*, retry_only=False):
     for match in upcoming:
         for publisher in SOURCES:
             update(f"press:{match.external_id}:{publisher}", lambda: read_press(match, publisher, players),
-                   timedelta(hours=3 if retry_only else 2))
+                   timedelta(hours=3 if retry_only else 2), match)
     update("ratings", ratings, timedelta(days=7))
     if os.getenv("IG_ACCESS_TOKEN") and os.getenv("IG_BUSINESS_ID"):
         for handle in os.getenv("IG_HANDLES", "").split(","):

@@ -96,7 +96,8 @@ def predict_upcoming():
                                 is_starter=True, grid=slot.grid, x=float(slot.x), y=float(slot.y)))
         if len(entries) != 11:
             continue
+        # 预测页保留完整可选名单，伤停修订只改变推荐首发，不使已有战术草稿失效。
         entries.extend(dict(player_id=p.pk, number=p.number, role=p.position, is_starter=False)
-                       for p in pool.values())
+                       for p in roster if p.pk in pool or p.pk in unavailable)
         created += snapshot(match, "city", "predicted", base.formation.code, base.manager, entries)
     return created

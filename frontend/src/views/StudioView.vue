@@ -4,15 +4,30 @@ import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { ArrowLeftRight, Check, ChevronDown, CirclePlay, Download, FolderOpen, Layers,
   Maximize, Minimize, Pause, Redo2, RefreshCw, RotateCcw, Search, SlidersHorizontal,
-  Undo2, Users, X, Upload, ListFilter, MoveHorizontal, GitFork, Columns3, Scan } from '@lucide/vue'
+  Undo2, Users, X, Upload, ListFilter, MoveHorizontal, GitFork, Columns3, Scan,
+  Network, Activity, Copy, ExternalLink, PencilRuler, Eye, IdCard } from '@lucide/vue'
 import { useStudioStore } from '../stores/studio'
+import { getJson } from '../api'
 import { phases, playerName, positionName, presets } from '../types'
 import { shapes } from '../domain/tactics'
 import TacticsPitch from '../components/TacticsPitch.vue'
 import PlayerAvatar from '../components/PlayerAvatar.vue'
 import BoardLibrary from '../components/BoardLibrary.vue'
+const props = defineProps<{forecast?:boolean}>()
 const s = useStudioStore()
-const { board:b, squad:q } = storeToRefs(s)
+const { display:b, squad:q } = storeToRefs(s)
+const diff = computed(()=>{
+  const other=s.reference?s.board:null
+  if (!other || !b.value) return []
+  return b.value.xi.filter(e=>!other.xi.some(p=>p.player.id===e.player.id))
+})
+const confirmCopy = ref<HTMLDialogElement>()
+function switchView(online:boolean){
+  stop(); s.viewForecast(online); changeTab('xi'); panel.value='pitch'
+}
+function copy(){
+  confirmCopy.value?.close(); s.useReference(); changeTab('xi'); panel.value='pitch'
+}
 const tab = ref<'xi'|'bench'|'team'>('xi')
 const query = ref(''), pos = ref(''), panel = ref('pitch')
 const picker = ref<HTMLInputElement>(), dialog = ref<InstanceType<typeof BoardLibrary>>(), root = ref<HTMLElement>()
@@ -30,10 +45,12 @@ const cfg = computed(()=>b.value?.settings[b.value.phase])
 const rival = computed(()=>q.value?.match.opponent_zh || q.value?.match.opponent_en)
 const date = computed(()=>q.value && new Date(q.value.match.kickoff).toLocaleString('zh-CN',
   {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}))
-const injuryIds = computed(()=>new Set(s.injuries.map(i=>i.player.id)))
+const absences = computed(()=>s.injuries.filter(i=>!i.match||i.match===q.value?.match.id))
+const injuryIds = computed(()=>new Set(absences.value.map(i=>i.player.id)))
 const tabs = [{key:'xi',name:'首发'},{key:'bench',name:'替补'},{key:'team',name:'一队'}] as const
 function changeTab(next:typeof tab.value) { tab.value=next; query.value=''; pos.value='' }
 function choose(id:number) {
+  if(s.reference)return
   if(tab.value==='team') {
     if(b.value?.xi.some(p=>p.player.id===id)) { s.selectedId=id; changeTab('xi');panel.value='pitch' }
     else if (b.value?.bench.some(p=>p.player.id===id)) changeTab('bench')
@@ -92,22 +109,47 @@ async function read(){
 }
 watch(()=>s.kind,()=>{stop();changeTab('xi');panel.value='pitch'})
 watch(()=>s.notice,()=>{if(s.notice) window.setTimeout((msg:string)=>{if(s.notice===msg)s.notice=''},4200,s.notice)})
-onMounted(()=>{ if(!b.value) s.load(); document.addEventListener('fullscreenchange',syncFocus) })
-onBeforeUnmount(()=>{stop();document.removeEventListener('fullscreenchange',syncFocus)})
+const updateReady=ref(false)
+let lastCheck=0
+async function checkUpdates(){
+  if(document.hidden||s.loading||!q.value||Date.now()-lastCheck<900000)return
+  lastCheck=Date.now()
+  const current=q.value
+  try {
+    const times=await getJson<{espn?:{success:string}}>('squad/updates/')
+    if(q.value!==current||s.loading)return
+    if((props.forecast&&Date.parse(current.match.kickoff)<=Date.now())||
+        (times.espn?.success&&Date.parse(times.espn.success)>Date.parse(current.last_success||'1970-01-01'))){
+      if(s.reference&&!confirmCopy.value?.open)await s.load()
+      else updateReady.value=true
+    }
+  } catch { /* 网络恢复后再核对，保持可编辑 */ }
+}
+watch(()=>s.loading,loading=>{if(!loading&&!s.error){lastCheck=Date.now();updateReady.value=false}})
+onMounted(()=>{
+  const kind=props.forecast?'predicted':'official'
+  if(!b.value || s.kind!==kind || (props.forecast && q.value && Date.parse(q.value.match.kickoff)<=Date.now())) s.load(kind)
+  else checkUpdates()
+  document.addEventListener('visibilitychange',checkUpdates)
+  document.addEventListener('fullscreenchange',syncFocus)
+})
+onBeforeUnmount(()=>{stop();document.removeEventListener('fullscreenchange',syncFocus);document.removeEventListener('visibilitychange',checkUpdates)})
 </script>
 <template>
-  <main ref="root" class="studio" :class="{focus}">
+  <main ref="root" class="studio" :class="{focus,reading:s.reference}">
     <div class="matchbar">
-      <div class="seg kinds">
-        <button v-for="kind in (['official','predicted'] as const)" :key="kind" :aria-pressed="s.kind===kind"
-          :disabled="s.loading||playing" @click="s.load(kind)">{{kind==='official'?'正式阵容':'赛前预测'}}</button>
+      <div v-if="forecast" class="seg kinds">
+        <button :aria-pressed="s.reference" :disabled="s.loading||playing||!q" @click="switchView(true)">网上预测</button>
+        <button :aria-pressed="!s.reference" :disabled="s.loading||playing||!q" @click="switchView(false)">我的预测</button>
       </div>
-      <div v-if="q" class="fixture"><strong>曼城</strong><b>{{q.match.city_score==null?'VS':`${q.match.city_score} : ${q.match.opponent_score}`}}</b>
+      <RouterLink v-else to="/lab" class="lab-link"><PencilRuler/>高级战术板</RouterLink>
+      <div v-if="q" class="fixture"><strong>曼城</strong><b>{{forecast?'VS':'自定义'}}</b>
         <strong>{{rival}}</strong><small>{{q.match.is_home?'主场':'客场'}} · {{date}}</small></div>
       <button class="icon" title="重新读取阵容" aria-label="重新读取阵容" :disabled="s.loading||playing" @click="s.load()"><RefreshCw/></button>
     </div>
     <div v-if="s.error||q?.sync_failed" class="warning" role="alert">{{s.error||'同步未成功，当前为上次可用名单。'}}
-      <button @click="s.load()">重试</button></div>
+      <button @click="s.load()">重试</button><RouterLink v-if="forecast" to="/studio">玩家自定义</RouterLink></div>
+    <div v-else-if="updateReady" class="warning" role="status">有新的比赛数据<button :disabled="playing" @click="s.load()">更新阵容</button></div>
     <div v-if="s.notice" class="toast" role="status">{{s.notice}}<button aria-label="关闭" @click="s.notice=''"><X/></button></div>
     <div v-if="s.loading" class="skeleton" aria-label="正在读取阵容"></div>
     <template v-else-if="b && cfg && q">
@@ -116,7 +158,7 @@ onBeforeUnmount(()=>{stop();document.removeEventListener('fullscreenchange',sync
       </div>
       <div class="desk" :class="`show-${panel}`">
         <aside class="roster side">
-          <h2><Users/>出场阵容 <small>{{b.xi.length}} / 11</small></h2>
+          <h2><Users/>{{s.reference?'预计首发':'出场阵容'}} <small>{{b.xi.length}} / 11</small></h2>
           <div class="seg"><button v-for="t in tabs" :key="t.key" :aria-pressed="tab===t.key"
             @click="changeTab(t.key)">{{t.name}} {{t.key==='team'?s.players.length:b[t.key].length}}</button></div>
           <div class="filters"><label><Search/><input v-model="query" placeholder="姓名或号码" aria-label="搜索球员"/></label>
@@ -127,26 +169,40 @@ onBeforeUnmount(()=>{stop();document.removeEventListener('fullscreenchange',sync
           <button v-if="s.pendingOut" class="swap-note" @click="cancel">待换下 · {{s.chosen && playerName(s.chosen.player)}} <X/></button>
           <div class="players">
             <div v-for="p in list" :key="p.id" class="row" :class="{active:p.id===s.selectedId}">
-              <button class="person" :disabled="playing" @click="choose(p.id)" :title="playerName(p)">
+              <button class="person" :disabled="playing" @click="s.reference?$router.push({path:'/team',query:{player:playerName(p)}}):choose(p.id)" :title="playerName(p)">
                 <small>{{p.number??'·'}}</small><PlayerAvatar :player="p"/>
                 <span>{{playerName(p)}}</span>
                 <i v-if="injuryIds.has(p.id)" title="有伤停记录"></i>
                 <b :class="p.position">{{p.position}}</b>
               </button>
-              <button v-if="tab==='xi'" :disabled="playing" class="icon" :aria-label="`换下 ${playerName(p)}`" title="换下" @click="replace(p.id)"><ArrowLeftRight/></button>
+              <RouterLink :to="{path:'/team',query:{player:playerName(p)}}" class="icon" :aria-label="`${playerName(p)} 能力卡`" title="能力卡"><IdCard/></RouterLink>
+              <button v-if="tab==='xi'&&!s.reference" :disabled="playing" class="icon" :aria-label="`换下 ${playerName(p)}`" title="换下" @click="replace(p.id)"><ArrowLeftRight/></button>
             </div>
             <p v-if="!list.length" class="empty">暂无符合条件的球员</p>
           </div>
-          <small class="medical">{{s.injuries.length?`伤停记录 ${s.injuries.length} 人`:'伤停信息尚未确认'}}</small>
+          <small class="medical">{{absences.length?absences.map(i=>`${playerName(i.player)} · ${i.doubtful?'出战存疑':'预计缺阵'}`).join('，'):'伤停信息尚未确认'}}</small>
         </aside>
         <section class="arena">
-          <div class="phasebar">
+          <div v-if="s.reference" class="phasebar press-picker">
+            <select v-model="s.sourceIndex" aria-label="预测来源">
+              <option v-for="(p,i) in q.press_predictions" :key="p.publisher" :value="i">{{p.publisher}}</option>
+              <option :value="q.press_predictions?.length||0">本站推算</option>
+            </select>
+            <strong>{{b.formation}}</strong>
+            <a v-if="s.press" :href="s.press.url" target="_blank" rel="noopener">来源 <ExternalLink/></a>
+            <small v-else>非媒体预测</small>
+          </div>
+          <div v-else class="phasebar">
             <button v-for="phase in phases" :key="phase.id" :disabled="playing" :aria-pressed="phase.id===b.phase"
               @click="s.setPhase(phase.id)">{{phase.name}}</button>
             <button class="icon" :title="focus?'退出全屏':'全屏'" aria-label="切换全屏" @click="fullscreen"><Minimize v-if="focus"/><Maximize v-else/></button>
           </div>
           <div class="field"><TacticsPitch :playing="playing"/></div>
-          <div class="tools">
+          <div v-if="s.reference" class="tools">
+            <button class="primary" @click="confirmCopy?.showModal()"><Copy/>复制到我的预测</button>
+            <button @click="switchView(false)">打开我的预测</button>
+          </div>
+          <div v-else class="tools">
             <button title="撤销" aria-label="撤销" :disabled="!s.history.length||playing" @click="s.undo"><Undo2/></button>
             <button title="重做" aria-label="重做" :disabled="!s.future.length||playing" @click="s.redo"><Redo2/></button>
             <button title="重置阵容" :disabled="playing" @click="s.reset"><RotateCcw/><span>重置</span></button>
@@ -156,9 +212,36 @@ onBeforeUnmount(()=>{stop();document.removeEventListener('fullscreenchange',sync
             <button title="导出战术" :disabled="playing" @click="download"><Download/><span>导出</span></button>
           </div>
         </section>
-        <aside class="tactics side">
+        <aside v-if="s.reference" class="tactics side reference-info">
+          <h2><Eye/>预测来源 <small>只读</small></h2>
+          <button v-for="(p,i) in q.press_predictions" :key="p.publisher" :aria-pressed="i===s.sourceIndex" @click="s.sourceIndex=i">
+            {{p.publisher}} <small>{{p.published.slice(5)}}</small></button>
+          <button :aria-pressed="!s.press" @click="s.sourceIndex=q.press_predictions?.length||0">本站推算</button>
+          <p v-if="s.press">预计首发与阵型来自 {{s.press.publisher}}，具体站位为示意。以赛前官方名单为准。</p>
+          <p v-else>{{q.press_predictions?.length?'':'本场还没有收录媒体名单。'}}本站依据近期首发与已知伤停推算，并非官方名单。</p>
+          <h2><ArrowLeftRight/>对比我的预测</h2>
+          <p>首发相同 {{11-diff.length}} 人 · 我的阵型 {{s.board?.formation}}</p>
+          <template v-if="diff.length">
+            <small>仅在此版首发</small>
+            <div v-for="e in diff" :key="e.player.id" class="difference"><PlayerAvatar :player="e.player"/>{{playerName(e.player)}}</div>
+            <small>仅在我的首发</small>
+            <div v-for="e in s.board?.xi.filter(p=>!b?.xi.some(x=>x.player.id===p.player.id))" :key="e.player.id" class="difference"><PlayerAvatar :player="e.player"/>{{playerName(e.player)}}</div>
+          </template>
+        </aside>
+        <aside v-else class="tactics side">
           <h2><SlidersHorizontal/>战术设置</h2>
           <fieldset :disabled="playing">
+            <label class="layer"><Network/>随球联动<input role="switch" type="checkbox" :checked="b.motion.follow"
+              @change="s.remember(); b.motion.follow=!b.motion.follow"/></label>
+            <label class="width power">联动幅度 <strong>{{b.motion.strength}}%</strong>
+              <input type="range" aria-label="联动幅度" min="0" max="100" :disabled="!b.motion.follow" :value="b.motion.strength"
+                @change="s.remember(); b.motion.strength=Number(($event.target as HTMLInputElement).value)"/></label>
+            <section v-if="s.live" class="live-readout">
+              <h2><Activity/>实时推演 <small>{{s.live.area}}</small></h2>
+              <div><span>宽度 <b>{{s.live.width}} m</b></span><span>纵深 <b>{{s.live.depth}} m</b></span></div>
+              <div>球周 15 米 <strong>曼城 {{s.live.city}} : {{b.motion.opponent?s.live.rival:'–'}} 对手</strong></div>
+              <label class="layer">模拟对手 4-4-2<input role="switch" type="checkbox" :checked="b.motion.opponent" @change="s.remember();b.motion.opponent=!b.motion.opponent"/></label>
+            </section>
             <label class="cap">基础阵型
               <span class="shape"><select :value="b.formation" @change="s.formation(($event.target as HTMLSelectElement).value)">
                 <option v-for="shape in new Set([...shapes,b.formation])" :key="shape">{{shape}}</option>
@@ -180,6 +263,11 @@ onBeforeUnmount(()=>{stop();document.removeEventListener('fullscreenchange',sync
           <button v-if="s.chosen" :disabled="playing" class="swap-note" @click="replace(s.chosen.player.id)"><ArrowLeftRight/>换下 {{playerName(s.chosen.player)}}</button>
         </aside>
       </div>
+      <dialog ref="confirmCopy">
+        <h2>替换我的预测？</h2>
+        <p>将用{{s.press?.publisher||'本站推算'}}的首发和阵型替换本场个人草稿，包括四阶段站位。</p>
+        <div class="tools"><button @click="confirmCopy?.close()">取消</button><button class="primary" @click="copy">确认复制</button></div>
+      </dialog>
       <BoardLibrary ref="dialog" @restored="panel='pitch'"/>
     </template>
   </main>
