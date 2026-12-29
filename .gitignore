@@ -10,3 +10,4 @@ dist/
 .local/
 frontend/public/_redirects
 *.log
+.neon

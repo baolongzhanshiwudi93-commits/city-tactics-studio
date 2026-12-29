@@ -14,7 +14,7 @@ import os
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -120,11 +120,20 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
 
-if os.getenv("CITY_DATABASE_URL"):
+# Neon CLI 在仓库根目录维护连接信息；部署平台的显式设置优先。
+def database_url():
+    if os.getenv("CITY_DATABASE_URL"):
+        return os.environ["CITY_DATABASE_URL"]
+    if (BASE_DIR.parent / ".neon").is_file():
+        local = dotenv_values(BASE_DIR.parent / ".env.local", interpolate=False)
+        return local.get("DATABASE_URL") or local.get("DATABASE_URL_UNPOOLED")
+    return None
+
+
+if url := database_url():
     # 云端使用 PostgreSQL；保留本机 MySQL 配置和数据。
     import dj_database_url
 
-    url = required("CITY_DATABASE_URL")
     if not url.startswith(("postgres://", "postgresql://")):
         raise ImproperlyConfigured("CITY_DATABASE_URL 需要 PostgreSQL 连接地址")
     db = dj_database_url.parse(url, conn_max_age=0)
