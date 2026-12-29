@@ -1,4 +1,6 @@
-# City Tactics Studio
+# 曼彻斯特城足球智能战术板 · City Tactics Studio
+
+Manchester City intelligent football tactics board — 赛前预测、自由推演、六阶段战术、比赛回放与球队管理。
 
 阶段 4：`frontend` 是 Vue 3、Vite、TypeScript、Pinia、Vue Router 战术工作台，
 `backend` 是 Django 5.2、DRF、MySQL 8 服务。
