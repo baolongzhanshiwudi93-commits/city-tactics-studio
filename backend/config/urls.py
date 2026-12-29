@@ -23,6 +23,8 @@ from django.views.decorators.http import require_safe
 from .health import health
 
 urlpatterns = [
+    # 不访问数据库，避免探活唤醒休眠中的实例。
+    path("live/", lambda request: JsonResponse({"ready": True})),
     path('api/health/', health, name='health'),
     path('api/', include('football.urls')),
     path('api-auth/', include('rest_framework.urls')),
@@ -36,8 +38,4 @@ if settings.SERVE_STUDIO:
                             content_type="text/html; charset=utf-8",
                             headers={"Cache-Control": "no-cache"})
 
-    # 平台探活不请求数据库，避免反复唤醒休眠中的实例。
-    urlpatterns += [
-        path("live/", lambda request: JsonResponse({"ready": True})),
-        *(path(route, studio) for route in ("", "replays", "status")),
-    ]
+    urlpatterns += [path(route, studio) for route in ("", "replays", "status")]

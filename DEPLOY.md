@@ -1,5 +1,12 @@
 # City Tactics Studio 发布说明
 
+## 个人非商业站：Vercel Hobby + Neon
+
+1. 用个人 GitHub 账号导入此仓库，选择 `main`、根目录 `./`、框架 `Other`。使用仓库的 `vercel.json` 构建 Vue 并把 `/api/` 交给 Django，保留平台系统环境变量。无需启动容器。
+2. 仅在 Production 环境设置机密 `CITY_DATABASE_URL`（Neon Connect 的带 SSL 连接串）和 `DJANGO_SECRET_KEY`（独立生成的长随机值）。不要使用 `VITE_` 前缀。默认允许普通用户注册，可设 `CITY_ALLOW_SIGNUP=false`。预览环境需要独立数据库和密钥。
+3. 首次使用新库或增加迁移时，先在可信环境用 `backend/requirements-cloud.txt` 的依赖执行 `python backend/manage.py migrate --noinput`。不要在网页请求时做迁移。部署后检查 `/live/`、`/api/health/`、`/api/squad/current/`、`/replays` 和 `/status`。
+4. 每日更新使用 GitHub Actions 的 `City daily data`，另外设置仓库 Actions Secret `CITY_DATABASE_URL`。计划每天北京时间 08:00 同步 ESPN 比赛和阵容，不包含预测。当天已经手动同步时无需重复运行。检查 Actions 的首次运行记录确认计划生效。
+
 ## 免费预览站：Render + Neon
 
 使用项目根目录的 `Dockerfile` 和 `render.yaml`，前端和 Django 共用一个站点。此方案不需要再配置 Netlify 或本机 MySQL。原有分开部署说明见下方。

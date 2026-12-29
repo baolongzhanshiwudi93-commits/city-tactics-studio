@@ -1,0 +1,13 @@
+.env*
+**/.env*
+.neon
+.codex
+.agents
+skills-lock.json
+**/.venv
+**/__pycache__
+**/node_modules
+**/dist
+**/*.log
+**/*.sqlite3
+.local
