@@ -1,0 +1,19 @@
+# 独立预览站，不覆盖已有的 Netlify 静态网站。
+services:
+  - type: web
+    name: city-tactics-studio
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /live/
+    envVars:
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: CITY_DATABASE_URL
+        sync: false
+      - key: CITY_ALLOW_SIGNUP
+        value: "true"
+      - key: DJANGO_DEBUG
+        value: "false"

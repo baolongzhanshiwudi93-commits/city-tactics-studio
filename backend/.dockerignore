@@ -1,0 +1,8 @@
+**
+!config/
+!config/**/*.py
+!football/
+!football/**/*.py
+!manage.py
+!pyproject.toml
+!uv.lock

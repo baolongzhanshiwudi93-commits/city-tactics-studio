@@ -1,0 +1,196 @@
+<script setup lang="ts">
+// 账号库仅走同源会话，密码不写入草稿。每次保存均新增一份快照。
+import { ref } from 'vue'
+import { Cloud, Download, HardDrive, LogOut, Save, Trash2, X } from '@lucide/vue'
+import { useStudioStore } from '../stores/studio'
+import { clone } from '../domain/tactics'
+import type { Board, Page } from '../types'
+
+type Account = { username: string | null; signup: boolean; csrf: string }
+type Snapshot = { id: number; title: string; squad: number | null; data: Board; updated_at: string }
+const emit = defineEmits<{ restored: [] }>()
+const studio = useStudioStore()
+const modal = ref<HTMLDialogElement>()
+const cloud = ref(false), signup = ref(false), busy = ref(false)
+const title = ref(''), error = ref(''), message = ref('')
+const account = ref<Account>(), page = ref<Page<Snapshot>>(), current = ref(1)
+const removing = ref<number>(), all = ref(false)
+const client = ref<HTMLFormElement>()
+
+function open() {
+  cloud.value = false
+  title.value = error.value = message.value = ''
+  modal.value?.showModal()
+}
+defineExpose({ open })
+
+async function request<T>(path: string, method = 'GET', body?: BodyInit): Promise<T> {
+  const headers = new Headers({ Accept:'application/json' })
+  if (method !== 'GET') headers.set('X-CSRFToken', account.value?.csrf || '')
+  if (typeof body === 'string') headers.set('Content-Type','application/json')
+  const response = await fetch(`/api/${path}`, {
+    headers, method, body, mode:'same-origin', cache:'no-store', signal:AbortSignal.timeout(12000),
+  })
+  if (response.status === 204) return undefined as T
+  if (response.status === 403) {
+    page.value = account.value = undefined
+    throw new Error('登录状态已过期，请重新连接。')
+  }
+  const data = await response.json()
+  if (!response.ok) throw new Error(data.detail || data.data?.[0] || '操作未完成，请刷新后重试。')
+  return data
+}
+async function run(work: () => Promise<void>) {
+  if (busy.value) return
+  busy.value = true
+  error.value = message.value = ''
+  removing.value = undefined
+  try { await work() }
+  catch (e) {
+    error.value = e instanceof Error && e.constructor === Error ? e.message : '暂时无法连接账号服务，请稍后重试。'
+  } finally { busy.value = false }
+}
+async function list(n = 1) {
+  const filter = all.value ? '' : `&squad=${studio.squad?.id}`
+  page.value = undefined
+  page.value = await request<Page<Snapshot>>(`tactics-boards/?page_size=6&page=${n}${filter}`)
+  current.value = n
+}
+function switchTab(online: boolean) {
+  cloud.value = online
+  account.value = page.value = undefined
+  signup.value = all.value = false
+  error.value = message.value = ''
+  if (online) run(async () => {
+    account.value = await request<Account>('account/')
+    if (account.value.username) await list()
+  })
+}
+function auth(action: 'login'|'register'|'logout') {
+  run(async () => {
+    const form = client.value ? new FormData(client.value) : new FormData()
+    form.set('action',action)
+    account.value = await request<Account>('account/', 'POST', form)
+    client.value?.reset()
+    signup.value = false
+    page.value = undefined
+    if (account.value.username) await list()
+  })
+}
+function save() {
+  const name = title.value.trim()
+  if (!name || !studio.board || !studio.squad) return
+  if (!cloud.value) {
+    studio.savePreset(name)
+    title.value = ''
+    message.value = studio.localSaved ? '已保存到本机。' : '本机存储不可用，请导出战术。'
+    return
+  }
+  run(async () => {
+    await request<Snapshot>('tactics-boards/', 'POST', JSON.stringify({
+      title:name, squad:studio.squad!.id, data:studio.board,
+    }))
+    title.value = ''
+    message.value = '已保存到账号。'
+    await list()
+  })
+}
+function restore(index: number, row?: Snapshot) {
+  try {
+    if (row) studio.importBoard(clone(row.data))
+    else studio.restorePreset(index)
+    studio.selectedId = studio.pendingOut = null
+    emit('restored')
+    modal.value?.close()
+  } catch { error.value = '这份战术与当前名单不兼容。' }
+}
+function download(row: Snapshot) {
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(row.data)], {type:'application/json'}))
+  a.download = `City-${row.squad}-${row.id}.json`
+  a.click()
+  window.setTimeout(() => URL.revokeObjectURL(a.href),1000)
+}
+function remove(row: Snapshot) {
+  if (removing.value !== row.id) { removing.value = row.id; return }
+  run(async () => {
+    await request(`tactics-boards/${row.id}/`, 'DELETE')
+    await list(page.value?.results.length === 1 ? Math.max(1,current.value-1) : current.value)
+  })
+}
+</script>
+
+<template>
+  <dialog ref="modal" aria-labelledby="library-title" @cancel="busy && $event.preventDefault()" @close="client?.reset()">
+    <h2 id="library-title">我的战术<button :disabled="busy" aria-label="关闭战术库" @click="modal?.close()"><X/></button></h2>
+    <div class="seg">
+      <button :disabled="busy" :aria-pressed="!cloud" @click="switchTab(false)"><HardDrive/>本机</button>
+      <button :disabled="busy" :aria-pressed="cloud" @click="switchTab(true)"><Cloud/>账号</button>
+    </div>
+    <fieldset :disabled="busy">
+      <template v-if="cloud && !account?.username">
+        <form v-if="account" ref="client" class="auth" @submit.prevent="auth(signup?'register':'login')">
+          <input name="username" required maxlength="150" autocomplete="username" placeholder="用户名" aria-label="用户名"/>
+          <input :name="signup?'password1':'password'" required type="password" :autocomplete="signup?'new-password':'current-password'" placeholder="密码" aria-label="密码"/>
+          <input v-if="signup" name="password2" required type="password" autocomplete="new-password" placeholder="确认密码" aria-label="确认密码"/>
+          <button class="primary">{{signup?'创建账号':'登录'}}</button>
+          <button v-if="account.signup" type="button" @click="signup=!signup;client?.reset();error=''">{{signup?'返回登录':'注册账号'}}</button>
+        </form>
+        <button v-else-if="!busy" @click="switchTab(true)">重新连接</button>
+      </template>
+      <template v-else>
+        <div v-if="cloud" class="line">
+          <strong>{{account?.username}}</strong>
+          <button @click="auth('logout')"><LogOut/>退出登录</button>
+        </div>
+        <form @submit.prevent="save">
+          <input v-model="title" required maxlength="30" placeholder="战术名称" aria-label="战术名称"/>
+          <button class="primary" :disabled="!title.trim()"><Save/>保存</button>
+        </form>
+        <template v-if="!cloud">
+          <small>本场 · 本机保存</small>
+          <button v-for="(p,i) in studio.custom" :key="p.name" class="library" @click="restore(i)">
+            {{p.name}}<small>{{p.board.formation}}</small>
+          </button>
+        </template>
+        <template v-else>
+          <div class="seg">
+            <button v-for="v in [false,true]" :key="String(v)" :aria-pressed="all===v" @click="all=v;run(()=>list())">{{v?'全部战术':'当前名单'}}</button>
+          </div>
+          <button v-if="!page && !busy" @click="run(()=>list())">刷新列表</button>
+          <p v-if="page?.count===0" class="empty">暂无已保存的战术</p>
+          <div v-for="row in page?.results" :key="row.id" class="line">
+            <button class="snapshot" :disabled="row.squad!==studio.squad?.id" @click="restore(0,row)">
+              <strong>{{row.title}}</strong>
+              <small>{{row.squad===studio.squad?.id?row.data.formation:'其他名单'}} · {{new Date(row.updated_at).toLocaleString('zh-CN')}}</small>
+            </button>
+            <button class="icon" title="下载战术" aria-label="下载战术" @click="download(row)"><Download/></button>
+            <button v-if="removing===row.id" class="danger" @click="remove(row)">确认删除</button>
+            <button v-else class="icon" title="删除战术" aria-label="删除战术" @click="remove(row)"><Trash2/></button>
+            <button v-if="removing===row.id" class="icon" aria-label="取消删除" @click="removing=undefined"><X/></button>
+          </div>
+          <div v-if="page && page.count>6" class="line">
+            <button :disabled="!page.previous" @click="run(()=>list(current-1))">上一页</button>
+            <small>{{current}} / {{Math.ceil(page.count/6)}}</small>
+            <button :disabled="!page.next" @click="run(()=>list(current+1))">下一页</button>
+          </div>
+        </template>
+      </template>
+    </fieldset>
+    <p v-if="busy" role="status">处理中…</p>
+    <p v-if="message" role="status">{{message}}</p>
+    <p v-if="error" class="danger" role="alert">{{error}}</p>
+  </dialog>
+</template>
+
+<style scoped>
+dialog {max-height:90dvh;color:var(--text);box-shadow:0 14px 50px #0006}
+.seg,p {margin-top:14px}
+.auth {display:grid;grid-template-columns:minmax(0,1fr)}
+.line {display:flex;align-items:center;justify-content:space-between;gap:3px;padding:7px 0;border-bottom:1px solid var(--rule)}
+.snapshot {display:grid;justify-content:start;text-align:left;flex:1;gap:2px;padding-inline:2px}
+strong {overflow-wrap:anywhere}
+.snapshot small {font-size:11px}
+.danger {color:var(--error)}
+p {font-size:13px;color:var(--accent)}
+</style>

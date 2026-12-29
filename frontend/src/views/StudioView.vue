@@ -1,0 +1,186 @@
+<script setup lang="ts">
+// 每场阵容单独存草稿，预览四个阶段时仅切换显示状态。
+import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { storeToRefs } from 'pinia'
+import { ArrowLeftRight, Check, ChevronDown, CirclePlay, Download, FolderOpen, Layers,
+  Maximize, Minimize, Pause, Redo2, RefreshCw, RotateCcw, Search, SlidersHorizontal,
+  Undo2, Users, X, Upload, ListFilter, MoveHorizontal, GitFork, Columns3, Scan } from '@lucide/vue'
+import { useStudioStore } from '../stores/studio'
+import { phases, playerName, positionName, presets } from '../types'
+import { shapes } from '../domain/tactics'
+import TacticsPitch from '../components/TacticsPitch.vue'
+import PlayerAvatar from '../components/PlayerAvatar.vue'
+import BoardLibrary from '../components/BoardLibrary.vue'
+const s = useStudioStore()
+const { board:b, squad:q } = storeToRefs(s)
+const tab = ref<'xi'|'bench'|'team'>('xi')
+const query = ref(''), pos = ref(''), panel = ref('pitch')
+const picker = ref<HTMLInputElement>(), dialog = ref<InstanceType<typeof BoardLibrary>>(), root = ref<HTMLElement>()
+const focus = ref(false), playing = ref(false)
+const layers = [
+  {key:'lanes',title:'进攻五通道',icon:Columns3}, {key:'routes',title:'传球线路',icon:GitFork},
+  {key:'block',title:'阵型覆盖',icon:Scan},
+] as const
+const list = computed(() => {
+  const items = tab.value==='team' ? s.players : (tab.value==='xi'? b.value?.xi:b.value?.bench)?.map(p=>({...p.player,number:p.number})) || []
+  return items.filter(p=>(!pos.value||p.position===pos.value) &&
+    `${playerName(p)} ${p.name_en} ${p.number}`.toLowerCase().includes(query.value.trim().toLowerCase()))
+})
+const cfg = computed(()=>b.value?.settings[b.value.phase])
+const rival = computed(()=>q.value?.match.opponent_zh || q.value?.match.opponent_en)
+const date = computed(()=>q.value && new Date(q.value.match.kickoff).toLocaleString('zh-CN',
+  {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}))
+const injuryIds = computed(()=>new Set(s.injuries.map(i=>i.player.id)))
+const tabs = [{key:'xi',name:'首发'},{key:'bench',name:'替补'},{key:'team',name:'一队'}] as const
+function changeTab(next:typeof tab.value) { tab.value=next; query.value=''; pos.value='' }
+function choose(id:number) {
+  if(tab.value==='team') {
+    if(b.value?.xi.some(p=>p.player.id===id)) { s.selectedId=id; changeTab('xi');panel.value='pitch' }
+    else if (b.value?.bench.some(p=>p.player.id===id)) changeTab('bench')
+    else s.notice='该球员不在本场名单中。'
+    return
+  }
+  if(tab.value==='xi'){s.selectedId=id;panel.value='pitch';return}
+  if(s.pendingOut===null && s.chosen) s.pendingOut=s.chosen.player.id
+  s.swap(id)
+  if(s.selectedId===id) { changeTab('xi');panel.value='pitch' }
+}
+function replace(id:number) {
+  s.pendingOut=id; s.selectedId=id; changeTab('bench'); panel.value='squad'
+}
+function cancel(){s.pendingOut=null;changeTab('xi')}
+let timer:number|undefined
+let before = 0
+function stop(){
+  window.clearInterval(timer)
+  if(playing.value && b.value) b.value.phase=phases[before].id
+  playing.value=false
+}
+function play(){
+  if(playing.value){stop();return}
+  if(!b.value) return
+  before=phases.findIndex(p=>p.id===b.value!.phase)
+  playing.value=true
+  let i=0
+  b.value.phase=phases[i].id
+  timer=window.setInterval(()=>{
+    if(!b.value || ++i===phases.length){stop();return}
+    b.value.phase=phases[i].id
+  },1750)
+}
+async function fullscreen(){
+  if(document.fullscreenElement) { await document.exitFullscreen();return }
+  if(focus.value){focus.value=false;return}
+  focus.value=true
+  try { await root.value?.requestFullscreen() } catch { /* 手机浏览器回退到专注布局 */ }
+}
+function syncFocus(){focus.value=!!document.fullscreenElement}
+function download(){
+  const a=document.createElement('a')
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(b.value)],{type:'application/json'}))
+  a.download=`City-${q.value?.id}-${b.value?.formation}.json`;a.click()
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+}
+async function read(){
+  const file=picker.value?.files?.[0]
+  if(!file)return
+  try {
+    if(file.size>1000000)throw new Error()
+    s.importBoard(JSON.parse(await file.text()))
+  }catch{s.notice='无法导入，请检查文件格式和本场名单。'}
+  picker.value!.value=''
+}
+watch(()=>s.kind,()=>{stop();changeTab('xi');panel.value='pitch'})
+watch(()=>s.notice,()=>{if(s.notice) window.setTimeout((msg:string)=>{if(s.notice===msg)s.notice=''},4200,s.notice)})
+onMounted(()=>{ if(!b.value) s.load(); document.addEventListener('fullscreenchange',syncFocus) })
+onBeforeUnmount(()=>{stop();document.removeEventListener('fullscreenchange',syncFocus)})
+</script>
+<template>
+  <main ref="root" class="studio" :class="{focus}">
+    <div class="matchbar">
+      <div class="seg kinds">
+        <button v-for="kind in (['official','predicted'] as const)" :key="kind" :aria-pressed="s.kind===kind"
+          :disabled="s.loading||playing" @click="s.load(kind)">{{kind==='official'?'正式阵容':'赛前预测'}}</button>
+      </div>
+      <div v-if="q" class="fixture"><strong>曼城</strong><b>{{q.match.city_score==null?'VS':`${q.match.city_score} : ${q.match.opponent_score}`}}</b>
+        <strong>{{rival}}</strong><small>{{q.match.is_home?'主场':'客场'}} · {{date}}</small></div>
+      <button class="icon" title="重新读取阵容" aria-label="重新读取阵容" :disabled="s.loading||playing" @click="s.load()"><RefreshCw/></button>
+    </div>
+    <div v-if="s.error||q?.sync_failed" class="warning" role="alert">{{s.error||'同步未成功，当前为上次可用名单。'}}
+      <button @click="s.load()">重试</button></div>
+    <div v-if="s.notice" class="toast" role="status">{{s.notice}}<button aria-label="关闭" @click="s.notice=''"><X/></button></div>
+    <div v-if="s.loading" class="skeleton" aria-label="正在读取阵容"></div>
+    <template v-else-if="b && cfg && q">
+      <div class="mobile-tabs seg">
+        <button v-for="(name,id) in {squad:'阵容',pitch:'球场',tactics:'战术'}" :key="id" :aria-pressed="panel===id" @click="panel=id">{{name}}</button>
+      </div>
+      <div class="desk" :class="`show-${panel}`">
+        <aside class="roster side">
+          <h2><Users/>出场阵容 <small>{{b.xi.length}} / 11</small></h2>
+          <div class="seg"><button v-for="t in tabs" :key="t.key" :aria-pressed="tab===t.key"
+            @click="changeTab(t.key)">{{t.name}} {{t.key==='team'?s.players.length:b[t.key].length}}</button></div>
+          <div class="filters"><label><Search/><input v-model="query" placeholder="姓名或号码" aria-label="搜索球员"/></label>
+            <label class="position"><ListFilter v-if="!pos"/>{{pos}}
+              <select v-model="pos" aria-label="位置筛选"><option value="">全部位置</option>
+                <option v-for="p in ['GK','DF','MF','FW','UN']" :key="p" :value="p">{{positionName(p)}}</option>
+              </select></label></div>
+          <button v-if="s.pendingOut" class="swap-note" @click="cancel">待换下 · {{s.chosen && playerName(s.chosen.player)}} <X/></button>
+          <div class="players">
+            <div v-for="p in list" :key="p.id" class="row" :class="{active:p.id===s.selectedId}">
+              <button class="person" :disabled="playing" @click="choose(p.id)" :title="playerName(p)">
+                <small>{{p.number??'·'}}</small><PlayerAvatar :player="p"/>
+                <span>{{playerName(p)}}</span>
+                <i v-if="injuryIds.has(p.id)" title="有伤停记录"></i>
+                <b :class="p.position">{{p.position}}</b>
+              </button>
+              <button v-if="tab==='xi'" :disabled="playing" class="icon" :aria-label="`换下 ${playerName(p)}`" title="换下" @click="replace(p.id)"><ArrowLeftRight/></button>
+            </div>
+            <p v-if="!list.length" class="empty">暂无符合条件的球员</p>
+          </div>
+          <small class="medical">{{s.injuries.length?`伤停记录 ${s.injuries.length} 人`:'伤停信息尚未确认'}}</small>
+        </aside>
+        <section class="arena">
+          <div class="phasebar">
+            <button v-for="phase in phases" :key="phase.id" :disabled="playing" :aria-pressed="phase.id===b.phase"
+              @click="s.setPhase(phase.id)">{{phase.name}}</button>
+            <button class="icon" :title="focus?'退出全屏':'全屏'" aria-label="切换全屏" @click="fullscreen"><Minimize v-if="focus"/><Maximize v-else/></button>
+          </div>
+          <div class="field"><TacticsPitch :playing="playing"/></div>
+          <div class="tools">
+            <button title="撤销" aria-label="撤销" :disabled="!s.history.length||playing" @click="s.undo"><Undo2/></button>
+            <button title="重做" aria-label="重做" :disabled="!s.future.length||playing" @click="s.redo"><Redo2/></button>
+            <button title="重置阵容" :disabled="playing" @click="s.reset"><RotateCcw/><span>重置</span></button>
+            <button class="primary" @click="play"><Pause v-if="playing"/><CirclePlay v-else/>{{playing?'停止推演':'战术推演'}}</button>
+            <button title="导入战术" :disabled="playing" @click="picker?.click()"><Upload/><span>导入</span></button>
+            <input ref="picker" type="file" accept=".json" hidden @change="read"/>
+            <button title="导出战术" :disabled="playing" @click="download"><Download/><span>导出</span></button>
+          </div>
+        </section>
+        <aside class="tactics side">
+          <h2><SlidersHorizontal/>战术设置</h2>
+          <fieldset :disabled="playing">
+            <label class="cap">基础阵型
+              <span class="shape"><select :value="b.formation" @change="s.formation(($event.target as HTMLSelectElement).value)">
+                <option v-for="shape in new Set([...shapes,b.formation])" :key="shape">{{shape}}</option>
+              </select><ChevronDown/></span>
+            </label>
+            <div class="cap">阶段预设 <small>{{cfg.preset==='custom'?'自定义':phases.find(p=>p.id===b?.phase)?.name}}</small></div>
+            <div class="preset-list">
+              <button v-for="p in presets" :key="p.id" :aria-pressed="cfg.preset===p.id" @click="s.preset(p.id)">
+                <i></i>{{p.name}}<Check v-if="cfg.preset===p.id"/></button>
+            </div>
+            <label class="width"><MoveHorizontal/>阵型宽度 <strong>{{cfg.width}}</strong>
+              <input aria-label="阵型宽度" type="range" min="40" max="80" :value="cfg.width"
+                @change="s.width(Number(($event.target as HTMLInputElement).value))"/></label>
+            <h2><Layers/>分析图层</h2>
+            <label v-for="layer in layers" :key="layer.key" class="layer"><component :is="layer.icon"/>{{layer.title}}
+              <input role="switch" type="checkbox" :checked="b.layers[layer.key]" @change="s.remember(); b.layers[layer.key]=!b.layers[layer.key]"/></label>
+            <button class="library" @click="dialog?.open()"><FolderOpen/>我的战术 <small>本机 · 账号</small></button>
+          </fieldset>
+          <button v-if="s.chosen" :disabled="playing" class="swap-note" @click="replace(s.chosen.player.id)"><ArrowLeftRight/>换下 {{playerName(s.chosen.player)}}</button>
+        </aside>
+      </div>
+      <BoardLibrary ref="dialog" @restored="panel='pitch'"/>
+    </template>
+  </main>
+</template>

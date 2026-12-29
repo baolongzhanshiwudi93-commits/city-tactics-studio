@@ -1,0 +1,203 @@
+"""阵容快照、示例导入与战术板关联的回归测试。"""
+from datetime import timedelta
+from io import StringIO
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
+from django.core.management import call_command
+from django.utils import timezone
+from django.db import IntegrityError, transaction
+from django.test import TestCase, override_settings
+
+from .models import Formation, Injury, Match, Player, Squad, SquadPlayer, SyncState, TacticsBoard
+from .services import api_football, espn, studio, sync
+from .services.lineups import layout
+
+
+class DemoTests(TestCase):
+    def test_preview_then_repeat(self):
+        models = [Formation, Match, Player, Squad, SquadPlayer, Injury, TacticsBoard]
+        call_command("seed_demo", dry_run=True, stdout=StringIO())
+        self.assertFalse(any(model.objects.exists() for model in models))
+        for _ in range(2):
+            call_command("seed_demo", stdout=StringIO())
+            self.assertEqual([m.objects.count() for m in models], [1, 1, 14, 1, 13, 1, 0])
+        self.assertEqual(SquadPlayer.objects.filter(is_starter=True).count(), 11)
+
+
+class SnapshotTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_demo", stdout=StringIO())
+        cls.squad = Squad.objects.get()
+
+    def test_pitch_limits(self):
+        starters = self.squad.entries.filter(is_starter=True)
+        for changes in ({"x": 101}, {"y": None}, {"grid": "1:1"}):
+            with self.subTest(changes=changes), self.assertRaises(IntegrityError), transaction.atomic():
+                starters.update(**changes)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            self.squad.entries.filter(is_starter=False).update(x=50, y=50)
+
+    def test_template_requires_distinct_slots(self):
+        template = self.squad.formation
+        template.slots[1] = template.slots[0]
+        with self.assertRaises(ValidationError):
+            template.full_clean()
+
+    def test_prediction_is_independent_of_official_lineup_and_board(self):
+        fields = {"match": self.squad.match, "formation": self.squad.formation,
+                  "side": self.squad.side, "kind": Squad.Kind.PREDICTED}
+        prediction = Squad.objects.create(**fields)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Squad.objects.create(**fields)
+        user = get_user_model().objects.create_user(username="coach")
+        data = {"frames": [{"x": 50, "y": 12.25}], "phase": "控球"}
+        board = TacticsBoard.objects.create(owner=user, squad=prediction, title="演练", data=data)
+        prediction.delete()
+        board.refresh_from_db()
+        self.assertIsNone(board.squad_id)
+        self.assertEqual(board.data, data)
+        self.assertEqual(self.squad.entries.count(), 13)
+
+
+class SyncTests(TestCase):
+    def test_daily_window_does_not_change_on_match_day(self):
+        morning = timezone.localtime().replace(hour=8, minute=0, second=0, microsecond=0)
+        Match.objects.create(source="espn", external_id="7", kickoff=morning + timedelta(hours=2),
+                             competition="Cup", opponent_en="Test", is_home=False)
+        self.assertEqual(sync.next_check("espn", morning - timedelta(minutes=1)), morning)
+        self.assertEqual(sync.next_check("espn", morning), morning + timedelta(days=1))
+
+    @patch.object(espn, "get")
+    def test_espn_daily_import_and_failure(self, get):
+        now = timezone.now()
+        roles = "G CD-L CD-R LB RB AM LM RM F AM-L AM-R SUB".split()
+        def lineup(team, offset):
+            rows = [dict(athlete=dict(id=str(i + offset), displayName=f"Name {i}"),
+                         position=dict(abbreviation=role), starter=role != "SUB", jersey=str(i))
+                    for i, role in enumerate(roles, 1)]
+            return dict(team={"id": team}, formation="4-2-3-1", roster=rows)
+        city, rival = lineup("382", 0), lineup("9", 100)
+        athletes = [dict(r["athlete"], position={"abbreviation": "M"}) for r in city["roster"]]
+        competition = dict(date=now.isoformat(), status={"type": {"name": "STATUS_FULL_TIME", "state": "post"}},
+                           competitors=[dict(id="9", homeAway="home", team={"displayName": "Other"}, score="0"),
+                                        dict(id="382", homeAway="away", score="1")])
+        header = dict(id="8", league={"name": "Cup"}, competitions=[competition])
+        summary = dict(header=header, rosters=[city, rival],
+                       keyEvents=[dict(id="2", type={"type": "goal"}, scoringPlay=True,
+                                       clock={"displayValue": "45+1'"}, fieldPositionY=0),
+                                  dict(id="3", type={"type": "substitution"},
+                                       participants=[city["roster"][-1], city["roster"][2]])])
+        responses = {"eng.1/teams/382/roster": dict(team={"id": "382"}, athletes=athletes),
+                     "all/teams/382/schedule?fixture=true": {"events": []},
+                     "all/teams/382/schedule?fixture=false": {"events": [dict(header, date=now.isoformat())]},
+                     "all/summary?event=8": summary}
+        get.side_effect = responses.__getitem__
+        self.assertIn("snapshots=2", sync.run("espn"))
+        match = Match.objects.get()
+        self.assertEqual((match.city_score, match.opponent_score), (1, 0))
+        self.assertEqual(match.events[0]["fieldPositionY"], 0)
+        self.assertEqual([p["id"] for p in match.events[1]["participants"]], ["12", "3"])
+        starters = match.squads.get(side="city").entries
+        self.assertEqual(starters.get(grid="2:2").role, "CD-L")
+        self.assertEqual(starters.get(grid="5:1").role, "F")
+        self.assertEqual(match.squads.get(side="opp").entries.get(role="SUB").player.position, "UN")
+        self.assertEqual(Player.objects.filter(in_city_roster=True).count(), 12)
+        get.reset_mock()
+        self.assertEqual(sync.run("espn", due_only=True), "skip")
+        get.assert_not_called()
+        self.assertIn("snapshots=0", sync.run("espn"))
+        self.assertEqual(get.call_count, 3)
+        last = SyncState.objects.get(pk="espn").last_success
+        get.side_effect = TimeoutError
+        with self.assertRaises(sync.SyncError):
+            sync.run("espn")
+        self.assertEqual(SyncState.objects.get(pk="espn").last_success, last)
+        self.assertEqual(Match.objects.get().events, match.events)
+
+    def test_grid_orientation_matches_pitch(self):
+        line = layout("4-2-3-1")
+        self.assertLess(line["2:1"]["x"], line["2:4"]["x"])
+        self.assertEqual(line["1:1"]["x"], 50)
+        self.assertEqual(len(line), 11)
+
+    @patch.object(studio, "read_files")
+    def test_local_versions_and_rollback(self, read):
+        players = [[f"队员{i}", i, "中场", 100 - s["x"], s["y"]]
+                   for i, s in enumerate(layout("4-3-3").values(), 1)]
+        data = dict(city=players, opp=[p[:] for p in players], bench={"city": [], "opp": []},
+                    formation="4-3-3", opponentFormation="4-3-3", home=False,
+                    venue="测试", competition="测试赛", opponentName="对方", matchUrl="",
+                    kickoff="2026-01-10T14:00+00:00")
+        read.return_value = ([dict(data, result=[1, 3], kickoff="2026-01-01T14:00+00:00")], data)
+        sync.run("studio", dry_run=True)
+        self.assertFalse(Match.objects.exists())
+        self.assertIn("snapshots=4", sync.run("studio"))
+        self.assertEqual(sync.run("studio", due_only=True), "skip")
+        self.assertIn("snapshots=0", sync.run("studio"))
+        self.assertEqual(Match.objects.get(status="finished").city_score, 3)
+        city = Squad.objects.get(kind="predicted", side="city")
+        self.assertLess(city.entries.get(grid="2:1").x, city.entries.get(grid="2:4").x)
+        data["manager"] = "新教练"
+        self.assertIn("snapshots=1", sync.run("studio", due_only=True))
+        data["city"] = players[:-1]
+        data["venue"] = "错误数据"
+        with self.assertRaises(sync.SyncError):
+            sync.run("studio")
+        self.assertFalse(Match.objects.filter(venue="错误数据").exists())
+        self.assertEqual(Squad.objects.count(), 5)
+
+    @override_settings(API_FOOTBALL_KEY="test")
+    @patch.object(api_football, "HTTPSConnection")
+    def test_invalid_upstream_response_is_not_accepted(self, connection):
+        response = connection.return_value.getresponse.return_value
+        response.status = 200
+        response.read.return_value = b'{"errors":{},"results":1,"response":[],"paging":{"total":1}}'
+        with self.assertRaises(ValueError):
+            api_football.get("fixtures")
+        response.status = 429
+        with self.assertRaisesRegex(ValueError, "429"):
+            api_football.get("fixtures")
+        connection.return_value.getresponse.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            api_football.get("fixtures")
+
+    @override_settings(API_FOOTBALL_TEAM_ID=50)
+    @patch.object(api_football, "get")
+    def test_prematch_and_remote_recovery(self, get):
+        now = timezone.now()
+        kickoff = now + timedelta(minutes=40)
+        team = {"id": 50}
+        roster = [dict(id=i, name=f"Test {i}", position="Midfielder", number=i)
+                  for i in range(1, 14)]
+        match = dict(fixture=dict(id=10, date=kickoff.isoformat(), status={"short": "NS"},
+                                  venue={"name": "Test"}),
+                     league={"name": "Cup"}, teams={"home": team, "away": {"id": 8, "name": "Other"}},
+                     goals={"home": None, "away": None})
+        rows = [{"player": dict(id=i, number=i, pos="M", grid=grid)}
+                for i, grid in enumerate(layout("4-3-3"), 1)]
+        responses = {"players/squads": [{"team": team, "players": roster}],
+                     "fixtures/lineups": [],
+                     "injuries": [{"team": team, "player": dict(id=13, reason="Illness", type="Questionable")}]}
+        get.side_effect = lambda path, **kw: ([match] if "next" in kw else []) if path == "fixtures" else responses[path]
+        source = api_football.SOURCE
+        sync.run(source)
+        self.assertFalse(Squad.objects.exists())
+        self.assertEqual(Player.objects.filter(in_city_roster=True).count(), 13)
+        self.assertTrue(Injury.objects.get().doubtful)
+        self.assertEqual(sync.next_check(source, kickoff - timedelta(minutes=61)),
+                         min(sync.next_check("no-matches", kickoff - timedelta(minutes=61)),
+                             kickoff - timedelta(hours=1)))
+        responses["fixtures/lineups"] = [dict(team=team, formation="4-3-3", startXI=rows, substitutes=[])]
+        sync.run(source)
+        self.assertEqual(Squad.objects.get().entries.count(), 11)
+        last = SyncState.objects.get(pk=source).last_success
+        rows.pop()
+        roster[0]["name"] = "bad data"
+        with self.assertRaises(sync.SyncError):
+            sync.run(source)
+        self.assertEqual(SyncState.objects.get(pk=source).last_success, last)
+        self.assertEqual(Player.objects.get(external_id="1").name_en, "Test 1")
+        self.assertEqual(Squad.objects.get().entries.count(), 11)

@@ -1,0 +1,70 @@
+// 用两种数据源的位置标签验证反复切阵、换人和草稿导入。
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { assign, newBoard, phasePoints, replacePlayer, shapes, validateBoard } from '../src/domain/tactics.ts'
+import { phases, presets } from '../src/types.ts'
+
+function squad(predicted = false) {
+  const roles = predicted
+    ? ['门将','左后卫','左中卫','右中卫','右后卫','左后腰','右后腰','左前卫','前腰','右前卫','中锋']
+    : ['G','LB','CD-L','CD-R','RB','LM','RM','AM-L','AM','AM-R','F']
+  const positions = ['GK','DF','DF','DF','DF','MF','MF','FW','MF','FW','FW','GK','FW']
+  return { formation: '4-2-3-1', entries: positions.map((position,i) => ({
+    player: { id:i+1, position }, role:roles[i] || 'SUB', is_starter:i<11,
+    x:i<11 ? 50 : null, y:i<11 ? 90-i*7 : null,
+  })) }
+}
+
+for (const predicted of [false,true]) {
+  test(`${predicted?'预测':'正式'}阵容反复切阵，门将、中卫与中锋不串线`, () => {
+    let {xi} = newBoard(squad(predicted))
+    for (const shape of [...shapes, '4-2-3-1']) {
+      xi = assign(xi, shape)
+      assert.equal(new Set(xi.map(p => p.grid)).size,11)
+      assert.equal(xi[0].role,'GK')
+      assert.equal(xi[10].role,'ST')
+      for (const cb of xi.slice(2,4)) assert.equal(cb.role,'CB')
+      for (const phase of phases) for (const preset of presets) for (const width of [40,60,80]) {
+        const points = phasePoints(xi, phase.id, preset.id, width)
+        assert.equal(new Set(Object.values(points).map(p => `${p.x}:${p.y}`)).size,11)
+        for (const id of [3,4]) {
+          assert.ok(points[1].y > points[id].y && points[id].y > points[11].y)
+        }
+      }
+    }
+  })
+}
+
+test('换人一次完成，保留四阶段位置，换回后仍可导入', () => {
+  const input = squad()
+  const board = newBoard(input)
+  board.positions.defend[11] = {x:27,y:56}
+  assert.throws(() => replacePlayer(board,1,13),/门将/)
+  assert.throws(() => replacePlayer(board,11,12),/门将/)
+  const next = replacePlayer(board,11,13)
+  assert.equal(next.xi.length,11)
+  assert.equal(next.bench.length,2)
+  for (const {id} of phases) {
+    assert.deepEqual(next.positions[id][13],board.positions[id][11])
+    assert.ok(!(11 in next.positions[id]))
+  }
+  const saved = validateBoard(JSON.parse(JSON.stringify(next)),input)
+  assert.deepEqual(replacePlayer(saved,13,11).positions,board.positions)
+  assert.equal(board.xi[10].player.id,11)
+})
+
+test('草稿拒绝重复球员、无效位置和双门将，丢弃未知阶段', () => {
+  const input = squad()
+  const board = newBoard(input)
+  board.positions.unknown = {}
+  assert.deepEqual(Object.keys(validateBoard(board,input).positions),phases.map(p => p.id))
+  const bad = structuredClone(board)
+  bad.positions.build[2].x = 101
+  assert.throws(() => validateBoard(bad,input),/坐标/)
+  board.bench[0] = board.xi[0]
+  assert.throws(() => validateBoard(board,input),/名单/)
+  const two = replacePlayer(newBoard(input),1,12)
+  ;[two.xi[1],two.bench[0]] = [two.bench[0],two.xi[1]]
+  for (const positions of Object.values(two.positions)) positions[1] = positions[2]
+  assert.throws(() => validateBoard(two,input),/门将/)
+})

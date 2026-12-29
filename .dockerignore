@@ -1,0 +1,16 @@
+**
+!backend/
+!backend/config/
+!backend/config/**/*.py
+!backend/football/
+!backend/football/**/*.py
+!backend/manage.py
+!backend/requirements-cloud.txt
+!frontend/
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/index.html
+!frontend/tsconfig.json
+!frontend/vite.config.ts
+!frontend/src/
+!frontend/src/**

@@ -1,0 +1,47 @@
+/* 全局色板与基础状态页 */
+:root {
+  color-scheme: dark;
+  --sky: #6cabdd;
+  --bg: #0b121b;
+  --text: #f1f6fa;
+  --muted: #a3b4c4;
+  --rule: #293541;
+  --ok: #72dfb1;
+  --error: #ffad92;
+  font-family: Inter, system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+body { margin: 0; }
+.wrap { width: min(760px, 90%); margin: auto; }
+header { border-bottom: 1px solid var(--rule); }
+.brand, .heading, button, .service, span {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.brand { min-height: 68px; font-size: 18px; font-weight: 650; }
+.brand svg, .service svg { color: var(--sky); }
+.heading { justify-content: space-between; flex-wrap: wrap; margin: 48px 0 24px; }
+h1 { font-size: 26px; margin: 0; }
+button {
+  background: var(--sky);
+  border: 0;
+  color: var(--bg);
+  padding: 10px 16px;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+}
+button:hover { background: #a7d9ff; }
+button:disabled { cursor: wait; opacity: .7; }
+.service { gap: 18px; padding: 20px 4px; border-top: 1px solid var(--rule); }
+small, span { color: var(--muted); font-size: 14px; }
+small { display: block; margin-top: 4px; }
+section > small { padding-top: 16px; border-top: 1px solid var(--rule); }
+span { margin-left: auto; }
+span::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+span[data-state="正常"] { color: var(--ok); }
+span[data-state="无法连接"], p { color: var(--error); }

@@ -1,0 +1,11 @@
+# 站点根目录设为 frontend。构建前生成同源 API 转发规则。
+[build]
+  command = "node scripts/redirects.mjs && npm run build"
+  publish = "dist"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "same-origin"
+    X-Frame-Options = "DENY"

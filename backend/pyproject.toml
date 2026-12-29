@@ -1,0 +1,12 @@
+# Django 服务依赖
+[project]
+name = "city-tactics-api"
+version = "0.1.0"
+requires-python = ">=3.12,<3.15"
+dependencies = [
+    "django>=5.2,<5.3",
+    "djangorestframework>=3.16,<4",
+    "django-cors-headers>=4.7,<5",
+    "mysqlclient>=2.2.7,<3",
+    "python-dotenv>=1.1,<2",
+]

@@ -1,0 +1,29 @@
+"""手动或由本机计划任务调用，不依赖前端和 Django 开发服务器。"""
+from django.conf import settings
+from django.core.management.base import BaseCommand, CommandError
+
+from football.services.sync import SyncError, run
+
+
+class Command(BaseCommand):
+    help = "每日同步曼城赛程、名单和赛后详情，默认使用 ESPN 与本地文件。"
+
+    def add_arguments(self, parser):
+        parser.add_argument("--source", choices=["auto", "studio", "espn", "api-football"], default="auto")
+        parser.add_argument("--due", action="store_true", help="仅在定时窗口或文件变化时执行。")
+        parser.add_argument("--dry-run", action="store_true", help="验证后回滚；远端请求仍消耗配额。")
+
+    def handle(self, *args, **options):
+        source = options["source"]
+        if source == "api-football" and not settings.API_FOOTBALL_KEY:
+            raise CommandError("请在 backend/.env 中设置 API_FOOTBALL_KEY。")
+        sources = [source] if source != "auto" else ["studio", "espn"]
+        errors = []
+        for name in sources:
+            try:
+                result = run(name, due_only=options["due"], dry_run=options["dry_run"])
+                self.stdout.write(f"{name}: {result}")
+            except SyncError as exc:
+                errors.append(str(exc))
+        if errors:
+            raise CommandError("; ".join(errors))
