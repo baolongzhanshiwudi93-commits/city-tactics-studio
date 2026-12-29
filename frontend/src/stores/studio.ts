@@ -57,6 +57,7 @@ export const useStudioStore = defineStore('studio', () => {
       if (id !== request) return
       if (result.status === 'rejected') throw result.reason
       const changed = squad.value?.id !== result.value.id
+      if(squad.value) notice.value=changed?'阵容数据已更新。':'已刷新，阵容没有变化。'
       if (squad.value?.match.id!==result.value.match.id || squad.value?.kind!==nextKind) {
         viewForecast(nextKind==='predicted'); sourceIndex.value=0
       } else if(nextKind==='predicted'){

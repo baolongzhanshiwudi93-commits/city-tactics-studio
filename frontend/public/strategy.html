@@ -1987,6 +1987,18 @@ function avatarUrl(name, slugOverride) {
   if (!slug) return null;
   return CITY_3D_BY_SLUG[slug] || URL_BY_SLUG[slug] || null;
 }
+// 缺照片的对手用本队球衣，避免按同名误配其他队的球员。
+function portrait(p,team) {
+  if(team!=='opp')return avatarUrl(p.name,p.avatar);
+  const shirt=/^#[a-f0-9]{6}$/i.test(state.board.oppColor)?state.board.oppColor:'#a22b43';
+  const number=Number.isInteger(+p.number)&&+p.number>0?+p.number:'';
+  const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 72 72">
+    <circle cx="36" cy="36" r="36" fill="#e6eef7"/>
+    <path d="M24 10 8 19 3 35 16 40 19 34V63H53V34L56 40 69 35 64 19 48 10Q36 22 24 10" fill="${shirt}" stroke="#132338"/>
+    <path d="M24 11Q36 26 48 11M6 32 17 36M55 36 66 32" stroke="white" stroke-width="3" fill="none"/>
+    <text x="36" y="50" text-anchor="middle" fill="white" stroke="#132338" stroke-width="2" paint-order="stroke" font-family="Arial" font-weight="bold" font-size="25">${number}</text></svg>`;
+  return 'data:image/svg+xml,'+encodeURIComponent(svg);
+}
 </script>
 <script>
 // ===== Synced from the full Man City tactics board (2026-12-28) =====
@@ -3897,12 +3909,12 @@ function buildChips() {
       (isSel ? ' sel' : '') + (ghost ? ' ghost' : '');
     el.setAttribute('aria-label', (team === 'city' ? '曼城 ' : '对手 ') + p.number + ' 号 ' + p.name);
     el.style.zIndex = isSel ? 30 : team === 'city' ? 20 : 10;
-    var url = (!simple || isSel || ghost) ? avatarUrl(p.name, p.avatar) : null;
+    var url = (!simple || isSel || ghost) ? portrait(p,team) : null;
     var shortName = p.name.trim().split(/[ ·]/).at(-1).slice(0,3);
     var label = simple && !isSel ? shortName : p.name.trim();
     el.innerHTML = '<span class="disc">' +
       (url ? '<img src="' + esc(url) + '" alt="' + esc(p.name) + '头像" draggable="false" />' +
-        '<span class="num">' + p.number + '</span>' : String(p.number)) +
+        (team==='opp'?'':'<span class="num">' + p.number + '</span>') : String(p.number)) +
       '</span>' + (label ? '<span class="nm" data-short="'+esc(shortName)+'">' + esc(label) + '</span>' : '');
     el.title=p.name+' · '+p.role;
     if (!ghost) {
@@ -4115,7 +4127,7 @@ function renderGoals() {
 function rosterRow(p, team) {
   var b = document.createElement('button');
   b.type = 'button'; b.className = 'prow' + (team === 'opp' ? ' opp' : '');
-  var url = avatarUrl(p.name, p.avatar);
+  var url = portrait(p,team);
   var role = roleOf(p);
   var stat = '';
   if (p.rating) {
@@ -4174,7 +4186,7 @@ function renderEditor() {
         return '<option value="' + r.id + '"' + (role && r.id === role.id ? ' selected' : '') + '>' + esc(r.name) + '</option>';
       }).join('') + '</optgroup>';
   }).join('');
-  var url = avatarUrl(p.name, p.avatar);
+  var url = portrait(p,sel.team);
   body.innerHTML =
     '<div class="row" style="margin-bottom:10px">' +
     (url ? '<img src="' + esc(url) + '" alt="' + esc(p.name) + '头像" style="width:52px;height:52px;border-radius:50%;object-fit:cover;object-position:top" />' : '') +
@@ -4972,10 +4984,10 @@ function onBenchChip(team, entry) {
 }
 function miniChipHtml(entry, team, opts) {
   opts = opts || {};
-  var url = avatarUrl(entry.name, entry.avatar);
+  var url = portrait(entry,team);
   var disc = url
     ? '<img src="' + esc(url) + '" alt="' + esc(entry.name) + '头像" loading="lazy" draggable="false" />' +
-      (entry.number > 0 ? '<span class="num">' + entry.number + '</span>' : '') +
+      (team!=='opp' && entry.number > 0 ? '<span class="num">' + entry.number + '</span>' : '') +
       (opts.ovr ? '<span class="ovr">' + opts.ovr + '</span>' : '')
     : (entry.number > 0 ? String(entry.number) : esc(entry.name.slice(0, 1)));
   return '<span class="disc">' + disc + '</span>' +
@@ -5105,7 +5117,7 @@ function renderSquad() {
   $('squadTitle').textContent = classic ? '本场曼城大名单' : '曼城全队名单';
   $('squadMeta').textContent = classic
     ? '只放这场经典比赛的大名单，不混本赛季球员 · 点头像看能力卡'
-    : '2026-27 一线队 26 人 + 外租 8 人 · 没进替补席的也在这里 · 点头像看能力卡';
+    : `一线队 ${CITY_SQUAD.length} 人 · 外租档案 ${LOAN_PLAYERS.length} 人`;
   var pitchNames = {};
   state.board.players.forEach(function (p) { pitchNames[p.name] = true; });
   var benchNames = {};
@@ -5541,8 +5553,8 @@ function renderPlayerCard() {
 function renderIg() {
   var grid = $('igGrid');
   if (!grid) return;
-  $('igTitle').textContent = '曼城球员最近 Ins（全队 ' + CITY_IG.length + ' 人）';
-  $('igMeta').textContent = '一线队 + 外租球员官方账号最新帖子 · ' + IG_CHECKED_LABEL +
+  $('igTitle').textContent = '曼城球员 Ins 档案（' + CITY_IG.length + ' 人）';
+  $('igMeta').textContent = '一线队与外租球员 · 历史快照 · ' + IG_CHECKED_LABEL +
     '核对 · 时间为北京时间';
   var active = null;
   CITY_IG.forEach(function (post) { if (post.name === state.igSelected) active = post; });
@@ -5628,7 +5640,7 @@ function loadAvatarImgs() {
   var jobs = [];
   state.board.players.concat(state.board.showOpponents ? state.board.opponents : [])
     .forEach(function (raw) {
-      var url = avatarUrl(raw.name, raw.avatar);
+      var url = portrait(raw,state.board.opponents.includes(raw)?'opp':'city');
       if (!url || imgs[url]) return;
       imgs[url] = null;
       jobs.push(new Promise(function (resolve) {
@@ -5695,7 +5707,7 @@ studio.overlay(g, scene);
   });
   var drawPlayer = function (raw, spot, fill, text, team) {
     var simple = team === 'opp' && state.board.simpleOpponents;
-    var url = simple ? null : avatarUrl(raw.name, raw.avatar);
+    var url = simple ? null : portrait(raw,team);
     var avatar = url ? avatarImgs[url] : null;
     var radius = simple ? 23 : 32;
 var cx = X(spot.x), cy = Y(spot.y);
@@ -6958,6 +6970,10 @@ function matchday({root,icon,btn,close,open,leavePreview,clearAnchors,storePanel
       `${btn('lineupOnly','Shirt','载入本场首发',true)}`;
     $('fixtureActions').querySelector('button').onclick=()=>{
       if(m.predicted)return enter();
+      if(mode==='free'&&m.id.startsWith('espn-')&&window.frameElement){
+        window.top.location.assign('/studio?match='+encodeURIComponent(m.id.slice(5)));
+        return;
+      }
       close();leavePreview();exit();loadPreset(m);state.tab=m.category;refresh();
     };
     $('fixtureBrief').open=false;
@@ -7637,7 +7653,7 @@ const studio = (() => {
     if(sig===rosterSig) return;
     rosterSig=sig;
     $('starters').replaceChildren(...list.map(p=>{
-      const el=document.createElement('button'), url=avatarUrl(p.name,p.avatar);
+      const el=document.createElement('button'), url=portrait(p,team);
       el.title=p.name+' · '+p.role+' · '+(roleOf(p)?.name||'');
       el.className='lineup';
       el.setAttribute('aria-pressed',state.selected?.id===p.id);
@@ -8013,7 +8029,9 @@ const studio = (() => {
   }
   function store(){
     if(review)return;
-    try{localStorage.setItem(key,last);$('saveStatus').textContent='已自动保存';}
+    const target=mode==='free'&&!linkData&&!sharedCopy&&!requestedMatch&&state.presetId&&!day.active()
+      ?'city-tactics-studio-v1-'+state.presetId:key;
+    try{localStorage.setItem(target,last);$('saveStatus').textContent='已自动保存';}
     catch{$('saveStatus').textContent='仅本次会话';}
   }
   function commit(){
