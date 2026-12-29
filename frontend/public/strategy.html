@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="color-scheme" content="light">
 <link rel="icon" href="data:," />
-<title>曼城战术板 · City Tactics Studio</title>
+<title>曼彻斯特城足球智能战术板 · City Tactics Studio</title>
 <!-- Lucide Icons
 ISC License
 
@@ -4070,7 +4070,7 @@ function renderScorebar() {
   var p = preset();
   var el = $('scorebar');
   if (!p) {
-    el.innerHTML = '<span class="t">曼城战术板</span><span class="muted">自由摆阵 · ' +
+    el.innerHTML = '<span class="t">曼彻斯特城足球智能战术板</span><span class="muted">自由摆阵 · ' +
       esc(state.board.formation) + ' · 拖动棋子、画跑位传球路线</span>';
     return;
   }
@@ -7241,7 +7241,7 @@ function matchday({root,icon,btn,close,open,leavePreview,clearAnchors,storePanel
     leavePreview();
     const file=shareFile();
     if(navigator.canShare?.({files:[file]})){
-      try{await navigator.share({files:[file],title:'曼城战术板'});return;}
+      try{await navigator.share({files:[file],title:'曼彻斯特城足球智能战术板 · City Tactics Studio'});return;}
       catch(e){if(e.name==='AbortError')return;}
     }
     download(file.name,file);notice('系统分享不可用，已改为下载 HTML');
@@ -7488,7 +7488,7 @@ const studio = (() => {
   root.id='studio';
   root.innerHTML=`
     <header>
-      <div class="brand"><i>${icon('Waypoints')}</i>曼城战术板</div>
+      <div class="brand"><i>${icon('Waypoints')}</i>曼彻斯特城足球智能战术板</div>
       <nav>${btn('plan','SlidersHorizontal','赛前预测',true)}${btn('matches','Clapperboard','进球回放',true)}${btn('library','BookOpen','战术库',true)}${btn('team','Users','球队资料',true)}</nav>
       ${btn('menu','Menu','菜单')}
       <small id="saveStatus"></small>

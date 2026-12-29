@@ -9,7 +9,7 @@ const studio = useStudioStore()
 <template>
   <header class="app-header">
     <RouterLink to="/" class="brand"><span class="brand-mark"><Waypoints :size="25" /></span>
-      <span><strong>曼城战术板</strong><small>CITY TACTICS STUDIO</small></span>
+      <span><strong>曼彻斯特城足球智能战术板</strong><small>CITY TACTICS STUDIO</small></span>
     </RouterLink>
     <nav aria-label="主导航">
       <RouterLink to="/"><CalendarDays/>赛前预测</RouterLink>
