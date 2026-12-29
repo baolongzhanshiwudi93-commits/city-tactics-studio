@@ -1,8 +1,11 @@
 """手动或由本机计划任务调用，不依赖前端和 Django 开发服务器。"""
+from http.client import HTTPException
+
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from football.services.sync import SyncError, run
+from football.services.club_results import supplement
 from football.services.feeds import refresh
 from football.services.predictions import predict_upcoming
 from football.models import SyncState
@@ -31,6 +34,11 @@ class Command(BaseCommand):
             except SyncError as exc:
                 errors.append(str(exc))
                 result = "error"
+                if name == "espn" and not options["dry_run"]:
+                    try:
+                        self.stdout.write(f"曼城官网补比分：{supplement()} 场，仍将重试 ESPN。")
+                    except (OSError, HTTPException, ValueError) as fallback_error:
+                        self.stderr.write(f"官网暂不可用：{type(fallback_error).__name__}")
             if name == "espn" and not options["dry_run"]:
                 messages = refresh(retry_only=result == "skip")
                 for message in messages:

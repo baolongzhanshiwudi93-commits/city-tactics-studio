@@ -61,7 +61,22 @@ for (const predicted of [false,true]) {
   })
 }
 
-test('换人一次完成，保留四阶段位置，换回后仍可导入', () => {
+test('四阶段旧稿升级只补缺失的两个阶段', () => {
+  const input=squad(), old=newBoard(input)
+  assert.equal(new Set(shapes).size,18)
+  for(const key of ['attack','press']){
+    delete old.positions[key]
+    delete old.settings[key]
+  }
+  old.positions.build[2]={x:17,y:66}
+  const before=structuredClone(old.positions)
+  const upgraded=validateBoard(old,input)
+  assert.equal(Object.keys(upgraded.positions).length,6)
+  for(const key of Object.keys(before)) assert.deepEqual(upgraded.positions[key],before[key])
+  for(const key of ['attack','press']) assert.equal(Object.keys(upgraded.positions[key]).length,11)
+})
+
+test('换人一次完成，保留六阶段位置，换回后仍可导入', () => {
   const input = squad()
   const board = newBoard(input)
   board.positions.defend[11] = {x:27,y:56}

@@ -17,7 +17,7 @@ class SyncError(Exception):
 
 
 def next_check(source, now):
-    """每日八点，比赛前两个窗口及赛后补查。"""
+    """每日八点、赛前预测与官方首发窗口、赛后补查。"""
     local = timezone.localtime(now)
     if source in ("studio", espn.SOURCE):
         morning = local.replace(hour=8, minute=0, second=0, microsecond=0)

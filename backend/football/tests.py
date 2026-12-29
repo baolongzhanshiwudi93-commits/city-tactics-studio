@@ -11,12 +11,36 @@ from django.db import IntegrityError, transaction
 from django.test import TestCase, override_settings
 
 from .models import Formation, Injury, Match, Player, Squad, SquadPlayer, SyncState, TacticsBoard
-from .services import api_football, espn, studio, sync
+from .services import api_football, club_results, espn, studio, sync
 from .services.lineups import layout
 from .services.feeds import Article, parse_lineup, refresh, save_report
 
 
 class DemoTests(TestCase):
+    @patch.object(club_results, "fetch")
+    def test_only_unambiguous_missing_results_are_supplemented(self, fetch):
+        kickoff = timezone.now() - timedelta(hours=6)
+        def fixture(number, home=False, **fields):
+            return Match.objects.create(source="espn", external_id=number, opponent_en="Newcastle United",
+                                        is_home=home, kickoff=kickoff, competition="Cup", **fields)
+        game = fixture("100")
+        other = fixture("101", home=True)
+        known = fixture("102", status="finished", city_score=4, opponent_score=0)
+        html = f"""<li class="fixture fixtures-list-item" aria-label="Newcastle United versus Manchester City">
+            <time class="fixture-header__competition-time" datetime="{(kickoff+timedelta(hours=2)).isoformat()}"></time>
+            <div class="fixture-body__score-goals" aria-label="Newcastle United score is 1"></div>
+            <div class="fixture-body__score-goals" aria-label="Manchester City score is 2"></div></li>"""
+        fetch.return_value = html * 2
+        self.assertEqual(club_results.supplement(), 0)
+        fetch.return_value = html
+        self.assertEqual(club_results.supplement(), 1)
+        self.assertEqual(club_results.supplement(), 0)
+        for row in (game, other, known):
+            row.refresh_from_db()
+        self.assertEqual((game.city_score, game.opponent_score, game.kickoff), (2, 1, kickoff))
+        self.assertEqual((game.data_fetched_at, game.source_url, game.events), (None, club_results.RESULTS, []))
+        self.assertEqual((known.city_score, other.city_score), (4, None))
+
     def test_preview_then_repeat(self):
         models = [Formation, Match, Player, Squad, SquadPlayer, Injury, TacticsBoard]
         call_command("seed_demo", dry_run=True, stdout=StringIO())

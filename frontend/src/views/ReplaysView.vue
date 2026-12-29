@@ -103,6 +103,7 @@ onMounted(load)
         <section v-for="m in games" :key="m.id">
           <small>北京时间 {{beijing(m.kickoff)}} · {{m.competition}}</small>
           <h3>{{title(m)}} <b>{{score(m)}}</b></h3>
+          <small v-if="m.source_url==='https://www.mancity.com/results/mens'">曼城官网赛果 · 等待 ESPN 比赛详情</small>
           <button v-for="(g,i) in !goals(m).length?report(m)?.goals:[]" :key="i" :aria-pressed="story?.id===ids[m.external_id]&&clip===i" @click="select(report(m)!,i)">
             <CirclePlay/>{{g.minute}} {{g.scorer}} <small>{{g.team==='city'?'曼城':'对手'}}</small>
           </button>
