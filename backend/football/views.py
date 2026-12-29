@@ -1,4 +1,5 @@
 """数据仅供读取，个人战术板使用 Django 登录会话。"""
+from django.db.models import Prefetch
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from rest_framework import filters, mixins, serializers, viewsets
@@ -93,8 +94,8 @@ class InjuryViewSet(mixins.ListModelMixin, PublicViewSet):
 def official_sides(match):
     """只提供本场双方最新版本，不用其他比赛的替补凑数。"""
     sides = {}
-    for squad in (match.squads.filter(kind="official").select_related("formation", "match")
-                  .prefetch_related("entries__player").order_by("-revision")):
+    for squad in getattr(match, "lineups", match.squads.filter(kind="official").select_related("formation", "match")
+                         .prefetch_related("entries__player").order_by("-revision")):
         if squad.side not in sides:
             sides[squad.side] = SquadSerializer(squad).data
     return sides
@@ -103,6 +104,17 @@ def official_sides(match):
 class MatchViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, PublicViewSet):
     """与当前名单使用同一来源，避免把旧站同场记录重复显示。"""
     serializer_class = ReplayMatchSerializer
+
+    def list(self, request, *args, **kwargs):
+        if request.query_params.get("lineups") != "1":
+            return super().list(request, *args, **kwargs)
+        self.paginator.max_page_size = 10
+        sides = Squad.objects.filter(kind="official").select_related("formation", "match").prefetch_related(
+            "entries__player").order_by("-revision")
+        page = self.paginate_queryset(self.get_queryset().prefetch_related(
+            Prefetch("squads", queryset=sides, to_attr="lineups")))
+        return self.get_paginated_response([
+            {**self.get_serializer(match).data, "official": official_sides(match)} for match in page])
 
     def retrieve(self, request, *args, **kwargs):
         match = self.get_object()
