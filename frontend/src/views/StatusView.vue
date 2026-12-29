@@ -15,7 +15,7 @@ const services = computed(() => [
       : health.status === 'database-down' ? '无法连接' : '正常' },
 ])
 type Run = {success:string|null;due:string|null;failed:boolean}
-const updates=ref<{espn?:Run;feeds?:Run;ratings:string|null;instagram:string|null}>()
+const updates=ref<{scheduler?:Run;espn?:Run;feeds?:Run;ratings:string|null;instagram:string|null}>()
 const time=(t?:string|null)=> t ? new Date(t).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'short'}) : '暂无记录'
 async function check(){
   const request=health.check()
@@ -46,6 +46,9 @@ onMounted(check)
     </section>
     <section v-if="updates" class="schedule">
       <h2>后台同步 · 北京时间</h2>
+      <p>云端定时检查 · {{time(updates.scheduler?.success)}}</p>
+      <small v-if="!updates.scheduler?.success">尚无自动运行记录，手动更新不计入此项。</small>
+      <small v-else-if="Date.now()-Date.parse(updates.scheduler.success)>10800000">检查已延迟超过三小时。</small>
       <p>赛程、名单与比赛事件 · 每日 08:00 起，比赛日加查</p>
       <small>最近成功 {{time(updates.espn?.success)}} · 下个窗口 {{time(updates.espn?.due)}}</small>
       <p v-if="updates.espn?.failed">上次更新失败，保留已有比赛数据。</p>

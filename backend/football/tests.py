@@ -64,12 +64,36 @@ class SnapshotTests(TestCase):
 
 
 class SyncTests(TestCase):
+    @patch.object(espn, "get")
+    def test_recent_ten_and_early_lineup(self, get):
+        now = timezone.now()
+        def game(i):
+            kickoff = now + (timedelta(minutes=55) if not i else -timedelta(days=i*7))
+            state = "post" if i else "pre"
+            return dict(id=str(i), league={"name": "Cup", "slug": "eng.1"}, competitions=[dict(
+                date=kickoff.isoformat(), status={"type": {"name": state, "state": state}},
+                competitors=[dict(id="382", homeAway="home", score="1"),
+                             dict(id="9", team={"displayName": "Test"}, homeAway="away", score="0")])])
+
+        def read(path):
+            if path.endswith("/roster"):
+                return dict(team={"id": "382"}, athletes=[{}]*11)
+            if "schedule?" in path:
+                return {"events": [game(0)] if path.endswith("true") else [game(i) for i in range(1, 12)]}
+            if path == espn.SUMMARY+"2":
+                raise TimeoutError()
+            return {"header": game(int(path.split("=")[1])), "rosters": [{}]}
+        get.side_effect = read
+        self.assertEqual(set(espn.fetch(now)[2]), {str(i) for i in range(11)})
+
     def test_daily_window_and_post_match_check(self):
         morning = timezone.localtime().replace(hour=8, minute=0, second=0, microsecond=0)
         Match.objects.create(source="espn", external_id="7", kickoff=morning + timedelta(hours=2),
                              competition="Cup", opponent_en="Test", is_home=False)
         self.assertEqual(sync.next_check("espn", morning - timedelta(minutes=1)), morning)
-        self.assertEqual(sync.next_check("espn", morning), morning + timedelta(hours=4, minutes=15))
+        self.assertEqual(sync.next_check("espn", morning), morning + timedelta(minutes=45))
+        self.assertEqual(sync.next_check("espn", morning+timedelta(hours=1)), morning + timedelta(minutes=100))
+        self.assertEqual(sync.next_check("espn", morning+timedelta(hours=2)), morning + timedelta(hours=4, minutes=15))
         self.assertEqual(sync.next_check("espn", morning-timedelta(hours=2)), morning-timedelta(hours=1))
         self.assertEqual(sync.next_check("espn", morning+timedelta(hours=5)), morning+timedelta(hours=7))
         self.assertEqual(sync.next_check("espn", morning+timedelta(hours=7)), morning+timedelta(days=1))

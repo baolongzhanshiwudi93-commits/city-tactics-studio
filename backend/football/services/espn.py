@@ -1,7 +1,9 @@
 """曼城每日同步：赛程、一队名单、最近完赛详情。"""
 import json
-from datetime import datetime
-from http.client import HTTPSConnection
+import logging
+import re
+from datetime import datetime, timedelta
+from http.client import HTTPSConnection, HTTPException
 
 from django.utils.timezone import is_naive
 
@@ -90,11 +92,12 @@ def fetch(now):
     roster = get(f"eng.1/teams/{CITY}/roster")
     if identity(roster["team"]) != CITY or len(roster["athletes"]) < 11:
         raise ValueError("invalid City roster")
-    fixtures = {}
+    fixtures, leagues = {}, {}
     for flag in ("true", "false"):
         path = f"all/teams/{CITY}/schedule?fixture={flag}"
         for event in get(path)["events"]:
             fixtures[identity(event)] = (*fixture(event), path)
+            leagues[identity(event)] = event["league"].get("slug", "")
     if not fixtures:
         raise ValueError("empty schedule")
     finished = sorted((fields["kickoff"], fid) for fid, (fields, _, _) in fixtures.items()
@@ -103,22 +106,33 @@ def fetch(now):
         "external_id", "city_score", "opponent_score")
     known = {fid: (ours, theirs) for fid, ours, theirs in previous}
     details = {}
-    for kickoff, fid in reversed(finished):
+    # 只补最近十场的缺口。首发可能先于比分公布，赛前记录不能算作完赛详情。
+    pending = sorted((f["kickoff"], fid) for fid, (f, _, _) in fixtures.items()
+                     if f["status"] in ("scheduled", "live")
+                     and now - timedelta(hours=4) < f["kickoff"] <= now + timedelta(minutes=75))
+    for kickoff, fid in [*pending, *reversed(finished[-10:])]:
         fields, rival, _ = fixtures[fid]
         if known.get(fid) == (fields["city_score"], fields["opponent_score"]):
             continue
-        if fid != finished[-1][1] and (now - kickoff).days > 14:
-            break
-        data = get(SUMMARY + fid)
-        header = data["header"]
-        summary, opponent = fixture(header)
-        if identity(header) != fid or opponent != rival:
-            raise ValueError("mismatched summary")
-        if any(summary[k] != fields[k] for k in ("status", "city_score", "opponent_score")):
-            continue
-        details[fid] = data
-        if len(details) == 2:
-            break
+        paths = [SUMMARY + fid]
+        if re.fullmatch(r"[a-z0-9_.]+", leagues[fid]):
+            paths.append(f"{leagues[fid]}/summary?event={fid}")
+        for target in paths:
+            try:
+                data = get(target)
+                header = data["header"]
+                summary, opponent = fixture(header)
+                if (identity(header) != fid or opponent != rival or
+                        any(summary[k] != fields[k] for k in ("status", "is_home", "city_score", "opponent_score"))):
+                    continue
+                if not data.get("rosters") and not data.get("keyEvents"):
+                    continue
+                details[fid] = data
+                break
+            except (OSError, HTTPException, ValueError, TypeError, KeyError, IndexError):
+                continue
+        if fid not in details:
+            logging.warning("ESPN %s 详情未就绪，保留原记录", fid)
     return roster["athletes"], fixtures, details, now
 
 
@@ -242,7 +256,10 @@ def apply(athletes, fixtures, details, now):
             sides = {CITY: Squad.Side.CITY, rival: Squad.Side.OPPONENT}
             for team in data.get("rosters") or []:
                 created += save_lineup(match, sides[identity(team["team"])], team, players)
-            if timeline and match.squads.filter(kind="official").values("side").distinct().count() == 2:
+            if (fields["status"] == "finished" and timeline
+                    and sum(bool(e.get("scoringPlay")) and not e.get("shootout") for e in timeline)
+                    >= fields["city_score"] + fields["opponent_score"]
+                    and match.squads.filter(kind="official").values("side").distinct().count() == 2):
                 match.data_fetched_at = now
         match.save()
     return created

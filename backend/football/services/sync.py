@@ -27,7 +27,7 @@ def next_check(source, now):
                                          kickoff__gt=now-timedelta(minutes=135),
                                          kickoff__lt=due+timedelta(hours=24))
             for kickoff in games.values_list("kickoff", flat=True):
-                for minutes in (-1440, -180, 135):
+                for minutes in (-1440, -180, -75, -20, 135):
                     window = kickoff + timedelta(minutes=minutes)
                     if now < window < due:
                         due = window

@@ -4,6 +4,9 @@ from django.core.management.base import BaseCommand, CommandError
 
 from football.services.sync import SyncError, run
 from football.services.feeds import refresh
+from football.services.predictions import predict_upcoming
+from football.models import SyncState
+from django.utils import timezone
 
 
 class Command(BaseCommand):
@@ -12,6 +15,7 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("--source", choices=["auto", "studio", "espn", "api-football"], default="auto")
         parser.add_argument("--due", action="store_true", help="仅在定时窗口或文件变化时执行。")
+        parser.add_argument("--scheduled", action="store_true", help="记录云端定时检查心跳。")
         parser.add_argument("--dry-run", action="store_true", help="验证后回滚；远端请求仍消耗配额。")
 
     def handle(self, *args, **options):
@@ -28,7 +32,12 @@ class Command(BaseCommand):
                 errors.append(str(exc))
                 result = "error"
             if name == "espn" and not options["dry_run"]:
-                for message in refresh(retry_only=result == "skip"):
+                messages = refresh(retry_only=result == "skip")
+                for message in messages:
                     self.stdout.write(message)
+                if any(m.startswith("press:") and m.endswith(": ok") for m in messages):
+                    predict_upcoming()
         if errors:
             raise CommandError("; ".join(errors))
+        if options["scheduled"] and not options["dry_run"]:
+            SyncState.objects.update_or_create(pk="scheduler", defaults={"last_success": timezone.now()})
