@@ -3934,6 +3934,7 @@ function buildChips() {
     });
   }
 }
+var frozenChipSpots = {}; /* 拖动球员时冻结其他棋子的显示位置，避免防重叠候选点来回跳动。 */
 function placeChips(animate) {
   var b = state.board;
   var sig = chipSignature();
@@ -3954,7 +3955,15 @@ function placeChips(animate) {
   var place = function (p, team) {
     var el = chipEls[p.id];
     if (!el) return;
-    var spot = separate(posOf(p, team));
+    var draggingPlayer = drag && drag.type === 'player';
+    var spot;
+    if (draggingPlayer && drag.id !== p.id && frozenChipSpots[p.id]) {
+      spot = frozenChipSpots[p.id];
+      occupied.push(spot);
+    } else {
+      spot = separate(posOf(p, team));
+      if (!draggingPlayer) frozenChipSpots[p.id] = spot;
+    }
     el.style.transition = (drag && drag.id === p.id) || state.replay || state.frameIndex !== null ? 'none' : trans;
     el.style.left = spot.x + '%';
     el.style.top = spot.y + '%';
@@ -4589,13 +4598,17 @@ if (e && chipDown && !drag?.moved && Math.hypot(e.clientX-chipDown.x,e.clientY-c
           '路线（' + (state.board.phase === 'in' ? '进攻套' : '防守套') + '）');
       }
     }
-    if (drag && drag.type === 'player') renderAnalysis();
+    var wasPlayerDrag = drag && drag.type === 'player';
+    if (wasPlayerDrag) renderAnalysis();
     drag = null;
+    if (wasPlayerDrag) placeChips(true); /* 松手后再平滑做一次防重叠。 */
   };
   pitch.addEventListener('pointerup', end);
   pitch.addEventListener('pointercancel', function () {
     /* Browser took the gesture for scrolling: drop tap/drag silently. */
+    var wasPlayerDrag = drag && drag.type === 'player';
     drag = null; chipDown = null;
+    if (wasPlayerDrag) placeChips(true);
   });
   $('ball').addEventListener('pointerdown', function (e) {
     if (state.mode !== 'move' || state.replay || state.frameIndex !== null) return;
