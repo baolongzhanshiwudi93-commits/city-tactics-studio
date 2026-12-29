@@ -1,2 +1,0 @@
-# Vercel 使用与容器一致的 PostgreSQL 依赖。
--r backend/requirements-cloud.txt

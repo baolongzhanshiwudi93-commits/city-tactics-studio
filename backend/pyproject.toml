@@ -7,6 +7,11 @@ dependencies = [
     "django>=5.2,<5.3",
     "djangorestframework>=3.16,<4",
     "django-cors-headers>=4.7,<5",
-    "mysqlclient>=2.2.7,<3",
+    "dj-database-url>=3,<4",
+    "psycopg[binary]>=3.2,<4",
     "python-dotenv>=1.1,<2",
 ]
+
+# 本机 MySQL 按需启用，云端无需编译 MySQL 客户端。
+[project.optional-dependencies]
+mysql = ["mysqlclient>=2.2.7,<3"]

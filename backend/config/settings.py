@@ -42,19 +42,30 @@ def csv_env(name, default):
 
 
 SECRET_KEY = required("DJANGO_SECRET_KEY")
+VERCEL_DEPLOYMENT = os.getenv("VERCEL_ENV") in {"preview", "production"}
 DEBUG = os.getenv("DJANGO_DEBUG", "").lower() == "true"
 ALLOWED_HOSTS = csv_env("DJANGO_ALLOWED_HOSTS", "127.0.0.1,localhost")
-CORS_ALLOWED_ORIGINS = csv_env("CORS_ALLOWED_ORIGINS", "http://127.0.0.1:5173")
+CORS_ALLOWED_ORIGINS = csv_env("CORS_ALLOWED_ORIGINS", "" if VERCEL_DEPLOYMENT else "http://127.0.0.1:5173")
 CORS_URLS_REGEX = r"^/api/.*$"
 CSRF_TRUSTED_ORIGINS = csv_env("DJANGO_CSRF_TRUSTED_ORIGINS", "")
 if os.getenv("RENDER_EXTERNAL_HOSTNAME"):
     host = os.environ["RENDER_EXTERNAL_HOSTNAME"]
     ALLOWED_HOSTS = [host, *csv_env("DJANGO_ALLOWED_HOSTS", "")]
     CSRF_TRUSTED_ORIGINS.append(f"https://{host}")
-ALLOW_SIGNUP = os.getenv("CITY_ALLOW_SIGNUP", "false").lower() == "true"
+if VERCEL_DEPLOYMENT:
+    # 仅信任当前部署的具体域名，预览站不继承正式域名。
+    domains = [os.getenv("VERCEL_URL"), os.getenv("VERCEL_BRANCH_URL")]
+    if os.environ["VERCEL_ENV"] == "production":
+        domains.append(os.getenv("VERCEL_PROJECT_PRODUCTION_URL"))
+    ALLOWED_HOSTS = csv_env("DJANGO_ALLOWED_HOSTS", "")
+    for domain in domains:
+        if domain and domain not in ALLOWED_HOSTS:
+            ALLOWED_HOSTS.append(domain)
+    CSRF_TRUSTED_ORIGINS.extend(f"https://{domain}" for domain in ALLOWED_HOSTS)
+ALLOW_SIGNUP = os.getenv("CITY_ALLOW_SIGNUP", "true" if VERCEL_DEPLOYMENT else "false").lower() == "true"
 
 # 只在由受信入口终止 HTTPS 的部署环境启用。
-if os.getenv("CITY_PRODUCTION", "").lower() == "true":
+if VERCEL_DEPLOYMENT or os.getenv("CITY_PRODUCTION", "").lower() == "true":
     if DEBUG or "*" in ALLOWED_HOSTS or not CSRF_TRUSTED_ORIGINS:
         raise ImproperlyConfigured("生产环境须关闭调试，并指定站点域名和 HTTPS 前端来源")
     if not all(origin.startswith("https://") and "*" not in origin for origin in CSRF_TRUSTED_ORIGINS):
@@ -122,6 +133,8 @@ WSGI_APPLICATION = 'config.wsgi.application'
 
 # Neon CLI 在仓库根目录维护连接信息；部署平台的显式设置优先。
 def database_url():
+    if VERCEL_DEPLOYMENT:
+        return required("CITY_DATABASE_URL")
     if os.getenv("CITY_DATABASE_URL"):
         return os.environ["CITY_DATABASE_URL"]
     if (BASE_DIR.parent / ".neon").is_file():

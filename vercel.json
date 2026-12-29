@@ -1,21 +1,24 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": null,
-  "installCommand": "npm --prefix frontend ci --include=dev",
-  "buildCommand": "npm --prefix frontend run build",
-  "outputDirectory": "frontend/dist",
   "regions": ["sin1"],
-  "functions": {
-    "api/city.py": {
-      "includeFiles": "backend/**/*.py",
-      "excludeFiles": "frontend/**"
+  "services": {
+    "backend": { "root": "backend", "framework": "django" },
+    "frontend": {
+      "root": "frontend",
+      "framework": "vite",
+      "installCommand": "npm ci --include=dev",
+      "buildCommand": "npm run build",
+      "outputDirectory": "dist",
+      "rewrites": [
+        { "source": "/replays", "destination": "/index.html" },
+        { "source": "/status", "destination": "/index.html" }
+      ]
     }
   },
   "rewrites": [
-    { "source": "/api/:path*", "destination": "/api/city" },
-    { "source": "/live/", "destination": "/api/city" },
-    { "source": "/replays", "destination": "/index.html" },
-    { "source": "/status", "destination": "/index.html" }
+    { "source": "/api/(.*)", "destination": { "service": "backend" } },
+    { "source": "/live/", "destination": { "service": "backend" } },
+    { "source": "/(.*)", "destination": { "service": "frontend" } }
   ],
   "headers": [
     {

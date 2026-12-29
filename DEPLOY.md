@@ -2,10 +2,12 @@
 
 ## 个人非商业站：Vercel Hobby + Neon
 
-1. 用个人 GitHub 账号导入此仓库，选择 `main`、根目录 `./`、框架 `Other`。使用仓库的 `vercel.json` 构建 Vue 并把 `/api/` 交给 Django，保留平台系统环境变量。无需启动容器。
+1. 用个人 GitHub 账号导入此仓库，选择 `main`、根目录 `./`，保留平台系统环境变量。让 `vercel.json` 分别构建 `frontend` 和 `backend`，不要覆盖项目级构建命令。浏览器同域访问 `/api/`，`/live/` 也交给 Django，其他路径由 Vue 处理。无内部服务调用，不配置绑定。
 2. 仅在 Production 环境设置机密 `CITY_DATABASE_URL`（Neon Connect 的带 SSL 连接串）和 `DJANGO_SECRET_KEY`（独立生成的长随机值）。不要使用 `VITE_` 前缀。默认允许普通用户注册，可设 `CITY_ALLOW_SIGNUP=false`。预览环境需要独立数据库和密钥。
 3. 首次使用新库或增加迁移时，先在可信环境用 `backend/requirements-cloud.txt` 的依赖执行 `python backend/manage.py migrate --noinput`。不要在网页请求时做迁移。部署后检查 `/live/`、`/api/health/`、`/api/squad/current/`、`/replays` 和 `/status`。
 4. 每日更新使用 GitHub Actions 的 `City daily data`，另外设置仓库 Actions Secret `CITY_DATABASE_URL`。计划每天北京时间 08:00 同步 ESPN 比赛和阵容，不包含预测。当天已经手动同步时无需重复运行。检查 Actions 的首次运行记录确认计划生效。
+
+在根目录运行 `npx vercel dev --local` 可验证多服务路由。开发环境需要独立的 `DJANGO_SECRET_KEY` 和测试用 `CITY_DATABASE_URL`。单独使用本机 MySQL 时，在 `backend` 中用 `uv sync --extra mysql` 和 `uv run --extra mysql python manage.py runserver`。
 
 ## 免费预览站：Render + Neon
 

@@ -1,5 +1,5 @@
-// 开发与生产均使用同源路径，由开发代理或部署反向代理转发。
-export const apiBase = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '')
+// 浏览器只走同域公开路由，账号和阵容共用会话。
+export const apiBase = '/api'
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message) }
 }
