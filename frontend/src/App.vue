@@ -2,7 +2,7 @@
 // 应用外壳：导航、新手引导、缓存兜底提示、移动端底部操作栏。
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink, RouterView } from 'vue-router'
-import { Activity, Clapperboard, PanelsTopLeft, Waypoints, Play, Trophy, Users, CalendarDays, CircleHelp, X } from '@lucide/vue'
+import { Activity, Clapperboard, PanelsTopLeft, Waypoints, Trophy, Users, CalendarDays, CircleHelp, X } from '@lucide/vue'
 import { useStudioStore } from './stores/studio'
 import { ONBOARDING_KEY, onboardingSteps, nextSyncTime, beijingTime } from './domain/ux'
 import type { CacheMeta } from './api'
@@ -30,9 +30,7 @@ const links = [
   { to: '/', label: '赛前预测', icon: CalendarDays },
   { to: '/classics', label: '经典回顾', icon: Trophy },
   { to: '/replays', label: '近期回顾', icon: Clapperboard },
-  { to: '/studio', label: '自由推演', icon: PanelsTopLeft },
-  { to: '/lab', label: '六阶段战术', icon: Waypoints },
-  { to: '/simulate', label: '模拟比赛', icon: Play },
+  { to: '/workbench', label: '战术工作台', icon: PanelsTopLeft },
   { to: '/team', label: '球队管理', icon: Users },
 ]
 </script>

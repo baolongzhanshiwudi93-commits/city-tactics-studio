@@ -3,7 +3,9 @@
 import type { MatchEvent, TeamTactics } from './simulation'
 
 export interface PlayerAttrs { pace: number; pass: number; shoot: number; defend: number; stamina: number; form: number } // 1-20
-export interface SquadPlayer { id: string; name: string; number: number | null; role: string; attrs: PlayerAttrs }
+export interface SquadPlayer { id: string; name: string; number: number | null; role: string; attrs: PlayerAttrs; photo?: string; ca?: number | null; position?: string }
+export interface SubPlan { id: string; minute: number; outId: string; inId: string }
+export interface PitchPos { x: number; y: number } // 百分比，竖版球场：x 横向，y 纵向（0 进攻端，100 门将端）
 export type SixPhase = 'BUILD_UP' | 'PROGRESSION' | 'FINAL_THIRD' | 'TRANSITION_ATTACK' | 'TRANSITION_DEFENSE' | 'OOP_LOW'
 export const SIX_PHASES: { key: SixPhase; label: string; pressing: number; tempo: number; width: number; risk: number }[] = [
   { key: 'BUILD_UP', label: '出球推进', pressing: -0.1, tempo: -0.1, width: 0.1, risk: 0.05 },
@@ -39,17 +41,45 @@ export function defaultHomeSquad(attr = 12): SquadPlayer[] {
 }
 export interface MatchContextState {
   homeSquad: SquadPlayer[]
+  homeBench: SquadPlayer[]
+  homeFormation: string
+  homePositions: Record<string, PitchPos>
+  subPlans: SubPlan[]
   awayTeamId: string
   awayName: string
+  awayFormation: string
   activePhase: SixPhase
   seed: number
   timeline: MatchEvent[]
   lastRunDebug: string
 }
 export const defaultContext = (): MatchContextState => ({
-  homeSquad: defaultHomeSquad(), awayTeamId: '', awayName: '对手',
+  homeSquad: defaultHomeSquad(), homeBench: [], homeFormation: '4-2-3-1',
+  homePositions: {}, subPlans: [],
+  awayTeamId: '', awayName: '对手', awayFormation: '4-2-3-1',
   activePhase: 'PROGRESSION', seed: 20261230, timeline: [], lastRunDebug: '',
 })
+/** 换人计划校验：分钟 1-90、下场者在首发、上场者在替补、同一人不能重复上下。返回错误文案或 null。 */
+export function validateSubPlan(ctx: MatchContextState, plan: SubPlan): string | null {
+  if (!Number.isFinite(plan.minute) || plan.minute < 1 || plan.minute > 90) return '换人分钟需在 1-90'
+  if (!ctx.homeSquad.some(p => p.id === plan.outId)) return '下场球员不在首发'
+  if (!ctx.homeBench.some(p => p.id === plan.inId)) return '上场球员不在替补席'
+  if (ctx.subPlans.some(p => p.id !== plan.id && (p.outId === plan.outId || p.inId === plan.inId))) return '同一球员不能重复换上/换下'
+  return null
+}
+/** 换人计划 → 引擎输入：按属性差算攻防增量（上场者满体能另在引擎内刷新）。 */
+export function engineSubPlans(ctx: MatchContextState) {
+  return [...ctx.subPlans].sort((a, b) => a.minute - b.minute).flatMap(plan => {
+    const out = ctx.homeSquad.find(p => p.id === plan.outId)
+    const inn = ctx.homeBench.find(p => p.id === plan.inId)
+    if (!out || !inn) return []
+    const agg = (p: SquadPlayer) => aggregateAttrs([p])
+    const o = agg(out), n = agg(inn)
+    return [{ minute: plan.minute, outName: out.name, inName: inn.name, outRole: out.role,
+      attackDelta: (n.attack - o.attack) / 11, defenseDelta: (n.defense - o.defense) / 11,
+      finishingDelta: (n.finishing - o.finishing) / 11 }]
+  })
+}
 /** 属性聚合 → 引擎 0-1 评分。改任一球员属性立即改变聚合，模拟直接读此结果。 */
 export function aggregateAttrs(squad: SquadPlayer[]) {
   const avg = (k: keyof PlayerAttrs) => squad.reduce((s, p) => s + clampAttr(p.attrs[k]), 0) / Math.max(1, squad.length) / 20
@@ -72,6 +102,7 @@ export function buildHomeTactics(ctx: MatchContextState, base: TeamTactics): Tea
     buildupRisk: clamp01(base.buildupRisk + phase.risk),
     attackRating: agg.attack, defenseRating: agg.defense,
     finishing: agg.finishing, keeperRating: agg.keeper,
+    formation: ctx.homeFormation, substitutions: engineSubPlans(ctx),
   }
 }
 export const debugSnapshot = (ctx: MatchContextState, home: TeamTactics) =>
