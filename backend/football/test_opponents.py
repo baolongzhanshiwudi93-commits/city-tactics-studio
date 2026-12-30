@@ -1,0 +1,41 @@
+"""英超对手阵容解析/失败保留测试，不依赖外网。"""
+from django.test import TestCase
+from football.models import FeedSnapshot
+from football.services import opponents
+
+TEAMS = {"sports": [{"leagues": [{"teams": [
+    {"team": {"id": "382", "displayName": "Manchester City"}},
+    {"team": {"id": "359", "displayName": "Arsenal", "shortDisplayName": "Arsenal", "abbreviation": "ARS"}},
+    {"team": {"id": "368", "displayName": "Everton", "abbreviation": "EVE"}},
+] + [{"team": {"id": str(400 + i), "displayName": f"Team {i}"}} for i in range(10)]}]}]}
+ROSTER = {"athletes": [
+    {"id": "1", "displayName": "Bukayo Saka", "jersey": "7", "position": {"abbreviation": "F", "displayName": "Forward"}},
+    {"id": "2", "displayName": "David Raya", "jersey": "1", "position": {"abbreviation": "G", "displayName": "Goalkeeper"}},
+] + [{"id": str(10 + i), "displayName": f"Player {i}", "jersey": str(i + 2),
+      "position": {"abbreviation": "M"}} for i in range(10)]}
+
+class OpponentsTests(TestCase):
+    def test_parse_excludes_city_and_sorts_roster(self):
+        teams = opponents.parse_teams(TEAMS)
+        self.assertNotIn("382", [t["id"] for t in teams])
+        players = opponents.parse_roster(ROSTER)
+        self.assertEqual(players[0]["name_en"], "David Raya")
+        self.assertEqual(players[0]["position"], "GK")
+        self.assertIn({"id": "1", "name_en": "Bukayo Saka", "number": 7,
+                       "position": "FW", "position_name": "Forward"}, players)
+
+    def test_collect_skips_failed_team(self):
+        def get(path):
+            if path.startswith("eng.1/teams?"):
+                return TEAMS
+            if "/368/" in path:
+                raise ValueError("HTTP 500")
+            return ROSTER
+        result = opponents.collect(get=get)
+        self.assertEqual(result["failed_teams"], ["Everton"])
+        self.assertTrue(all(len(t["players"]) >= 11 for t in result["teams"]))
+
+    def test_empty_snapshot_note(self):
+        self.assertEqual(opponents.opponents_for()["teams"], [])
+        FeedSnapshot.objects.create(pk="opponents", data={"source": "ESPN", "teams": [{"id": "359"}]})
+        self.assertEqual(len(opponents.opponents_for()["teams"]), 1)

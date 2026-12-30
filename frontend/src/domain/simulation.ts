@@ -314,3 +314,20 @@ export async function monteCarloChunked(home: TeamTactics, away: TeamTactics, ru
     topScores: [...adjusted.entries()].map(([score, v]) => ({ score, probability: v / totalAdj })).sort((a, b) => b.probability - a.probability).slice(0, 6),
   }
 }
+
+/** 关键事件：进球/射门（含扑救未果，xG 在描述中）。普通传带/断球不算，避免列表过长。 */
+export function isKeyEvent(e: MatchEvent): boolean {
+  return e.isGoal || e.action === 'SHOT'
+}
+export const keyEvents = (report: MatchReport) => report.timeline.filter(isKeyEvent)
+/**
+ * 精简回放序列：关键事件 + 其前 2 个铺垫事件（去重、保序）。
+ * 全场约 1800 个 tick 事件压缩到约 60-90 个，1 秒/个约 60-90 秒看完。
+ */
+export function replayTimeline(report: MatchReport): MatchEvent[] {
+  const keep = new Set<number>()
+  report.timeline.forEach((e, i) => {
+    if (isKeyEvent(e)) { keep.add(i); if (i > 0) keep.add(i - 1); if (i > 1) keep.add(i - 2) }
+  })
+  return report.timeline.filter((_, i) => keep.has(i))
+}

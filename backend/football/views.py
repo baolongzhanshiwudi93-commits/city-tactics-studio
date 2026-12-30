@@ -20,6 +20,7 @@ from .services.queries import city_players, current_injuries, current_squad
 from .services.predictions import press_predictions
 from .services.media import media_for
 from .services.player_stats import player_stats_for
+from .services.opponents import opponents_for
 
 
 class ListPagination(PageNumberPagination):
@@ -100,6 +101,11 @@ class SquadViewSet(PublicViewSet):
         # 状态真值与云端到期预检都不能读到缓存的旧窗口。
         response["Cache-Control"] = "no-store"
         return response
+
+    @action(detail=False, methods=["get"])
+    def opponents(self, request):
+        """英超现役对手真实阵容（ESPN 云端周更快照），供模拟选对手。"""
+        return Response(opponents_for())
 
     @action(detail=False, methods=["get"])
     def current(self, request):

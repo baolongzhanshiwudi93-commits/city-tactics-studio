@@ -64,3 +64,43 @@ test('校准200场在英超合理区间', () => {
   assert.ok(Math.abs(poss / N - 50) < 4, `poss ${poss / N}`)
   assert.ok(pa / N > 70 && pa / N < 90, `pass ${pa / N}`)
 })
+
+import { isKeyEvent, keyEvents, replayTimeline } from '../src/domain/simulation.ts'
+test('关键事件与精简回放：远少于全量、含全部进球、约60-120镜头', () => {
+  const r = simulateMatch(defaultTactics('曼城'), defaultTactics('对手'), 20261230)
+  const keys = keyEvents(r); const replay = replayTimeline(r)
+  assert.ok(keys.length < r.timeline.length / 5, `${keys.length}/${r.timeline.length}`)
+  assert.ok(keys.every(isKeyEvent))
+  assert.equal(keys.filter(e => e.isGoal).length, r.homeScore + r.awayScore)
+  assert.ok(replay.length >= keys.length && replay.length <= keys.length * 3)
+  assert.ok(replay.length < 160, `replay ${replay.length}`)
+  // 保序
+  const idx = replay.map(e => r.timeline.indexOf(e))
+  assert.deepEqual(idx, [...idx].sort((a, b) => a - b))
+})
+
+import { defaultContext, buildHomeTactics, aggregateAttrs, caToAttr, SIX_PHASES } from '../src/domain/matchContext.ts'
+test('MatchContext：改属性立即改变引擎输入，切阶段不覆盖属性', () => {
+  const ctx = defaultContext()
+  const base = defaultTactics('曼城')
+  const before = buildHomeTactics(ctx, base)
+  ctx.homeSquad.forEach(p => { p.attrs.shoot = 20 })
+  const after = buildHomeTactics(ctx, base)
+  assert.ok(after.finishing > before.finishing && after.attackRating > before.attackRating)
+  const snapshot = JSON.stringify(ctx.homeSquad)
+  for (const ph of SIX_PHASES) { ctx.activePhase = ph.key; buildHomeTactics(ctx, base) }
+  assert.equal(JSON.stringify(ctx.homeSquad), snapshot)
+  // 阶段倾向确实改变战术参数
+  ctx.activePhase = 'OOP_LOW'; const low = buildHomeTactics(ctx, base)
+  ctx.activePhase = 'TRANSITION_DEFENSE'; const press = buildHomeTactics(ctx, base)
+  assert.ok(press.pressingIntensity > low.pressingIntensity)
+})
+test('MatchContext：同种子同配置两次模拟一致，CA映射', () => {
+  const ctx = defaultContext(); ctx.seed = 99
+  const input = () => buildHomeTactics(ctx, defaultTactics('曼城'))
+  const a = simulateMatch(input(), defaultTactics('对手'), ctx.seed)
+  const b = simulateMatch(input(), defaultTactics('对手'), ctx.seed)
+  assert.deepEqual(a, b)
+  assert.equal(caToAttr(160), 16); assert.equal(caToAttr(null), null)
+  assert.ok(aggregateAttrs(ctx.homeSquad).attack > 0)
+})
