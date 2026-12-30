@@ -12,6 +12,7 @@ from html import unescape
 from django.utils import timezone
 
 from football.models import FeedSnapshot, Match
+from . import espn
 from .feeds import fetch, normalize
 
 # 2026-12-30 实测可达且含曼城赛后报道的公开 feed。
@@ -78,8 +79,41 @@ def matches_article(article, match):
     return True
 
 
-def collect(match, fetch_feed=None):
-    """抓全部 feed 并匹配本场；单源失败不影响其他源，全部失败抛错保留旧数据。"""
+def espn_article(match, fetch_summary=None):
+    """ESPN 每场 summary 自带赛后战报 article，历史场次同样可取（2026-12-30 实测最近10场全有）。
+
+    这是旧比赛回溯源：RSS 滚动淘汰后，战报仍按 external_id 精确对应本场。
+    只存标题、截断摘要、发布时间与原文链接；发布时间须在开球后 3 天内，
+    避免把赛前预览或无关文章冒充赛后评论。无战报返回 None。
+    """
+    fetch_summary = fetch_summary or (lambda fid: espn.get(espn.SUMMARY + fid))
+    article = (fetch_summary(match.external_id) or {}).get("article") or {}
+    title = clean(article.get("headline"), 200)
+    link = ((article.get("links") or {}).get("web") or {}).get("href") or ""
+    if link.startswith("http://"):
+        link = "https://" + link[len("http://"):]
+    if not title or not link.startswith("https://"):
+        return None
+    published = None
+    raw = article.get("published") or ""
+    try:
+        from datetime import datetime
+        published = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        published = None
+    if published is not None:
+        if timezone.is_naive(published):
+            published = timezone.make_aware(published, timezone.utc)
+        if not match.kickoff <= published <= match.kickoff + timedelta(days=3):
+            return None
+    return {"source": "ESPN", "title": title,
+            "summary": clean(article.get("description"), 240),
+            "url": link,
+            "published": published.isoformat() if published else None}
+
+
+def collect(match, fetch_feed=None, fetch_summary=None):
+    """抓全部 feed 并匹配本场，再合并 ESPN 本场战报；单源失败不影响其他源，全部失败抛错保留旧数据。"""
     fetch_feed = fetch_feed or (lambda url: fetch(url, {
         "User-Agent": "CityTacticsStudio/1.0 (+https://city-tactics-studio.vercel.app/)",
         "Accept": "application/rss+xml, application/xml, text/xml"}))
@@ -90,7 +124,13 @@ def collect(match, fetch_feed=None):
                             if matches_article(a, match))
         except Exception:
             errors += 1
-    if errors == len(FEEDS):
+    try:
+        report = espn_article(match, fetch_summary)
+        if report:
+            articles.append(report)
+    except Exception:
+        errors += 1
+    if errors == len(FEEDS) + 1:
         raise ValueError("all media feeds failed")
     seen, unique = set(), []
     for article in sorted(articles, key=lambda a: a["published"] or "", reverse=True):
@@ -101,13 +141,29 @@ def collect(match, fetch_feed=None):
 
 
 def refresh_media(now=None):
-    """完赛后 3 天内、每场最多每 3 小时补抓一次；融入 feeds.refresh 的 due 节奏。"""
+    """完赛后 3 天内、每场最多每 3 小时补抓一次；融入 feeds.refresh 的 due 节奏。
+
+    另对最近 10 场中 media 为空的旧比赛限量回溯（每轮 ≤2 场，靠 ESPN 本场战报），
+    补到评论后不再重复抓；仍为空的每 3 小时最多重试一次，避免限流。
+    """
     now = now or timezone.now()
     messages = []
-    recent = Match.objects.filter(source="espn", status="finished",
-                                  kickoff__lte=now - timedelta(hours=2),
-                                  kickoff__gte=now - timedelta(days=3)).order_by("-kickoff")
-    for match in recent:
+    recent = list(Match.objects.filter(source="espn", status="finished",
+                                       kickoff__lte=now - timedelta(hours=2),
+                                       kickoff__gte=now - timedelta(days=3)).order_by("-kickoff"))
+    seen = {m.pk for m in recent}
+    backfill = []
+    for match in Match.objects.filter(source="espn", status="finished",
+                                      kickoff__lte=now - timedelta(hours=2)).order_by("-kickoff")[:10]:
+        if match.pk in seen or len(backfill) >= 2:
+            continue
+        row = FeedSnapshot.objects.filter(pk=f"media:{match.external_id}").first()
+        if row and row.data.get("articles"):
+            continue  # 已补到，不重复抓
+        if row and row.checked_at > now - timedelta(hours=3):
+            continue  # 刚试过仍为空，限频重试
+        backfill.append(match)
+    for match in recent + backfill:
         key = f"media:{match.external_id}"
         if FeedSnapshot.objects.filter(pk=key, checked_at__gt=now - timedelta(hours=3)).exists():
             continue
