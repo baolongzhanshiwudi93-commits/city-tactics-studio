@@ -79,10 +79,13 @@ class MediaTests(TestCase):
         calls = []
         original = media.collect
         media.collect = lambda match: calls.append(match.external_id) or {"articles": [{"title": "x"}], "failed_sources": 0}
+        original_translate = media.translate_articles
+        media.translate_articles = lambda articles: articles
         try:
             media.refresh_media(base + timedelta(hours=5))
         finally:
             media.collect = original
+            media.translate_articles = original_translate
         backfilled = [c for c in calls if c.startswith("old")]
         self.assertEqual(len(backfilled), 2)  # 每轮限量 2 场
         self.assertNotIn(olds[0].external_id, backfilled)
@@ -103,3 +106,32 @@ class MediaTests(TestCase):
         self.assertTrue(any("ValueError" in m for m in messages))
         self.assertEqual(FeedSnapshot.objects.get(pk="media:1").data["articles"][0]["title"], "old")
         self.assertEqual(old.data["articles"][0]["title"], "old")
+
+    def test_translate_text_free_providers_and_fallback(self):
+        import json as jsonlib
+        # MyMemory 成功
+        ok = lambda url: jsonlib.dumps(
+            {"responseStatus": 200, "responseData": {"translatedText": "曼城被埃弗顿逼平"}})
+        self.assertEqual(media.translate_text("City held by Everton", ok), "曼城被埃弗顿逼平")
+        # MyMemory 额度警告不算译文，落到 Google 兜底
+        def quota_then_google(url):
+            if "mymemory" in url:
+                return jsonlib.dumps({"responseStatus": 429, "responseData": {
+                    "translatedText": "MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS"}})
+            return jsonlib.dumps([[["哈兰德进球荒终结", "Haaland streak ends"]]])
+        self.assertEqual(media.translate_text("Haaland streak ends", quota_then_google),
+                         "哈兰德进球荒终结")
+        # 双通道全失败返回 None，保留原文
+        self.assertIsNone(media.translate_text(
+            "City held", lambda url: (_ for _ in ()).throw(OSError("down"))))
+        # 已是中文不翻译
+        self.assertIsNone(media.translate_text("曼城战平埃弗顿", ok))
+
+    def test_translate_articles_skips_existing(self):
+        calls = []
+        articles = [{"title": "A", "summary": "B", "title_zh": "已有译文"},
+                    {"title": "C", "summary": ""}]
+        media.translate_articles(articles, translator=lambda t: calls.append(t) or f"译{t}")
+        self.assertEqual(calls, ["B", "C"])  # 已有 title_zh 不重复消耗额度
+        self.assertEqual(articles[0]["summary_zh"], "译B")
+        self.assertEqual(articles[1]["title_zh"], "译C")

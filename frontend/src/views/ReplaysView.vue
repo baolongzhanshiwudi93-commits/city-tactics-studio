@@ -9,7 +9,12 @@ import type { Goal, PlayerStat, ReplayMatch } from '../types'
 import { eventName } from '../types'
 import AsyncState from '../components/AsyncState.vue'
 import { seasonLabel } from '../domain/ux'
+import { ratingTier, ratingLabel, ratingBar, bestRating } from '../domain/rating'
+const showOriginal=ref(false)
 const games=ref<ReplayMatch[]>([]), game=ref<ReplayMatch>(), goal=ref<Goal>()
+const matchBest=computed(()=>bestRating([
+  ...(game.value?.player_stats?.sides?.city?.players??[]),
+  ...(game.value?.player_stats?.sides?.opp?.players??[])]))
 const loaded=ref(false)
 const feed=computed(()=>JSON.stringify({results:games.value.map(m=>presetFor(m)).filter(Boolean)}))
 const filmId=computed(()=>game.value?.official?.city&&game.value?.official?.opp?`espn-${game.value.external_id}`:story.value?.id)
@@ -153,14 +158,19 @@ onMounted(load)
         </template>
         <template v-if="game">
           <section class="media-comments" aria-label="媒体评论">
-            <h3>媒体评论</h3>
+            <h3>媒体评论
+              <button v-if="game.media?.articles?.some(a=>a.title_zh)" class="lang-toggle"
+                :aria-pressed="showOriginal" @click="showOriginal=!showOriginal">{{showOriginal?'看中文译文':'看英文原文'}}</button>
+            </h3>
             <template v-if="game.media?.articles?.length">
               <article v-for="a in game.media.articles" :key="a.url">
-                <small>{{a.source}}{{a.published?' · '+beijing(a.published):''}}</small>
-                <a :href="a.url" target="_blank" rel="noopener">{{a.title}} <ExternalLink/></a>
-                <p v-if="a.summary">{{a.summary}}</p>
+                <small><span class="media-source">{{a.source}}</span>{{a.published?' · '+beijing(a.published):''}}{{a.title_zh&&!showOriginal?' · 机器翻译':''}}</small>
+                <a :href="a.url" target="_blank" rel="noopener">{{!showOriginal&&a.title_zh?a.title_zh:a.title}} <ExternalLink/></a>
+                <p v-if="!showOriginal&&a.summary_zh">{{a.summary_zh}}</p>
+                <p v-else-if="a.summary">{{a.summary}}</p>
+                <small v-if="!showOriginal&&a.title_zh" class="media-original">原文：{{a.title}}</small>
               </article>
-              <small>标题与摘要来自媒体公开 RSS，点击阅读原文。{{game.media?.checked_at?' · 同步于 '+beijing(game.media.checked_at)+'（北京时间）':''}}</small>
+              <small>标题与摘要来自媒体公开 RSS，中文为机器翻译，点击阅读原文。{{game.media?.checked_at?' · 同步于 '+beijing(game.media.checked_at)+'（北京时间）':''}}</small>
             </template>
             <AsyncState v-else state="empty" title="暂无媒体评论" message="赛后云端同步会自动补抓。" />
           </section>
@@ -170,16 +180,20 @@ onMounted(load)
               <div v-for="side in game.is_home?(['city','opp'] as const):(['opp','city'] as const)" :key="side">
                 <h4>{{side==='city'?'曼城':opponent(game)}}</h4>
                 <div class="stat-list">
-                  <button v-for="pl in game.player_stats.sides[side]?.players" :key="pl.id"
+                  <button v-for="pl in game.player_stats.sides[side]?.players" :key="pl.id" class="stat-chip"
+                    :class="{mvp:pl.rating===matchBest&&matchBest>0}"
                     :aria-pressed="statPlayer?.id===pl.id" @click="statPlayer=statPlayer?.id===pl.id?undefined:pl">
-                    <span>{{pl.number}} {{eventName({id:pl.id,name:pl.name})}}{{pl.starter?'':' · 替补'}}</span>
-                    <b>{{pl.rating.toFixed(1)}}</b>
+                    <span class="stat-name"><i v-if="pl.number" class="stat-number">{{pl.number}}</i>{{eventName({id:pl.id,name:pl.name})}}{{pl.starter?'':' · 替补'}}<Trophy v-if="pl.rating===matchBest&&matchBest>0" class="mvp-icon" aria-label="全场最高分"/></span>
+                    <span class="rating-badge" :data-tier="ratingTier(pl.rating)">{{pl.rating.toFixed(1)}}</span>
+                    <span class="rating-bar" aria-hidden="true"><i :data-tier="ratingTier(pl.rating)" :style="{width:ratingBar(pl.rating)+'%'}"></i></span>
                   </button>
                 </div>
               </div>
               <article v-if="statPlayer" class="stat-card">
                 <header><strong>{{statPlayer.number}} {{eventName({id:statPlayer.id,name:statPlayer.name})}}</strong>
-                  <span>本站评分 <b>{{statPlayer.rating.toFixed(1)}}</b></span></header>
+                  <span class="rating-hero" :data-tier="ratingTier(statPlayer.rating)">
+                    <b>{{statPlayer.rating.toFixed(1)}}</b><small>本站评分 · {{ratingLabel(statPlayer.rating)}}</small></span></header>
+                <span class="rating-bar rating-bar-lg" aria-hidden="true"><i :data-tier="ratingTier(statPlayer.rating)" :style="{width:ratingBar(statPlayer.rating)+'%'}"></i></span>
                 <div v-for="g in statGroups(statPlayer)" :key="g.name">
                   <h5>{{g.name}}</h5>
                   <dl><div v-for="r in g.rows" :key="r[0]"><dt>{{r[0]}}</dt><dd>{{r[1]}}</dd></div></dl>

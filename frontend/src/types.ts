@@ -38,7 +38,8 @@ export interface Goal {
   fieldPositionX?: number; fieldPositionY?: number
   fieldPosition2X?: number; fieldPosition2Y?: number
 }
-export interface MediaArticle { source:string; title:string; summary:string; url:string; published:string|null }
+export interface MediaArticle { source:string; title:string; summary:string; url:string; published:string|null;
+  title_zh?:string; summary_zh?:string }
 export interface PlayerStat { id:string; name:string; number:number|null; position:string; role:string;
   starter:boolean; minutes:number; rating:number; stats:Record<string,number> }
 export interface ReplayMatch extends Match { events: Goal[]; official?:Squad['official']; source_url?:string;
