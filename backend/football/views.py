@@ -49,7 +49,7 @@ class SquadViewSet(PublicViewSet):
         def category(raw):
             if not raw:
                 return None
-            known = {"press": "press", "ratings": "ratings", "media": "media",
+            known = {"press": "press", "ratings": "ratings", "opponents": "opponents", "media": "media",
                          "player-stats": "player-stats", "ins": "instagram"}
             parts = []
             for token in raw.split(","):
@@ -86,6 +86,14 @@ class SquadViewSet(PublicViewSet):
             "failed": bool(feeds and "ratings" in [t.strip() for t in feeds.last_error.split(",")]),
             "error_category": "ratings" if feeds and "ratings" in feeds.last_error else None,
             "overdue": ratings_overdue > 75, "overdue_minutes": ratings_overdue}
+        opp_at = FeedSnapshot.objects.filter(pk="opponents").values_list("checked_at", flat=True).first()
+        opp_due = opp_at + timedelta(days=7) if opp_at else None
+        opp_overdue = max(0, int((now - opp_due).total_seconds() // 60)) if opp_due else 0
+        result["opponents"] = {
+            "success": opp_at, "checked_at": opp_at, "due": opp_due,
+            "failed": bool(feeds and "opponents" in [t.strip() for t in feeds.last_error.split(",")]),
+            "error_category": "opponents" if feeds and "opponents" in feeds.last_error else None,
+            "overdue": opp_overdue > 75, "overdue_minutes": opp_overdue}
         instagram_at = FeedSnapshot.objects.filter(pk__startswith="ins:").order_by(
             "-checked_at").values_list("checked_at", flat=True).first()
         instagram_state = states.get("instagram")
