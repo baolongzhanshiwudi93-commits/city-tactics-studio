@@ -15,6 +15,7 @@ from .serializers import BoardSerializer, InjurySerializer, PlayerSerializer, Re
 from .services.queries import city_players, current_injuries, current_squad
 from .services.predictions import press_predictions
 from .services.media import media_for
+from .services.player_stats import player_stats_for
 
 
 class ListPagination(PageNumberPagination):
@@ -116,11 +117,11 @@ class MatchViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, PublicViewS
             Prefetch("squads", queryset=sides, to_attr="lineups")))
         return self.get_paginated_response([
             {**self.get_serializer(match).data, "official": official_sides(match),
-             "media": media_for(match)} for match in page])
+             "media": media_for(match), "player_stats": player_stats_for(match)} for match in page])
 
     def retrieve(self, request, *args, **kwargs):
         match = self.get_object()
-        return Response({**self.get_serializer(match).data, "official": official_sides(match), "media": media_for(match)})
+        return Response({**self.get_serializer(match).data, "official": official_sides(match), "media": media_for(match), "player_stats": player_stats_for(match)})
 
     def get_queryset(self):
         matches = Match.objects.filter(source="espn").order_by("-kickoff", "-pk")

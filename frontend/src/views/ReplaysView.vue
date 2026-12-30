@@ -4,7 +4,7 @@ import { ref, computed, onMounted, nextTick } from 'vue'
 import { CirclePlay, Clapperboard, RotateCcw, Trophy, ExternalLink } from '@lucide/vue'
 import archive from '../assets/matches.json'
 import {recent,presetFor,opponent,score,beijing,title,matchGoals} from '../domain/matches'
-import type { Goal, ReplayMatch } from '../types'
+import type { Goal, PlayerStat, ReplayMatch } from '../types'
 import { eventName } from '../types'
 const games=ref<ReplayMatch[]>([]), game=ref<ReplayMatch>(), goal=ref<Goal>()
 const loaded=ref(false)
@@ -14,8 +14,15 @@ const dates:Record<string,string>={'inter-2023':'2023/06/11 03:00','madrid-2023'
 function metadata(m:typeof archive[number]){
   return dates[m.id]?`北京时间 ${dates[m.id]} · ${m.meta.split(' · ').slice(1).join(' · ')}`:m.meta
 }
+const statPlayer=ref<PlayerStat>()
+const statGroups=(p:PlayerStat)=>[
+  {name:'基本数据',rows:[['出场时间',p.minutes+"'"],['进球',p.stats.totalGoals],['助攻',p.stats.goalAssists],
+    ['红牌/黄牌',`${p.stats.redCards??0}/${p.stats.yellowCards??0}`],['乌龙',p.stats.ownGoals],['越位',p.stats.offsides]]},
+  {name:'进攻',rows:[['射门',p.stats.totalShots],['射正',p.stats.shotsOnTarget],['被犯规',p.stats.foulsSuffered]]},
+  {name:'防守',rows:[['犯规',p.stats.foulsCommitted],['扑救',p.stats.saves],['失球',p.stats.goalsConceded]]},
+].map(g=>({...g,rows:g.rows.filter(r=>r[1]!==undefined)}))
 function choose(m:ReplayMatch,i:number){
-  if(game.value?.id!==m.id)loaded.value=false
+  if(game.value?.id!==m.id){loaded.value=false;statPlayer.value=undefined}
   game.value=m;goal.value=goals(m)[i];story.value=report(m);clip.value=i;take.value++
 }
 const props=defineProps<{classic?:boolean}>()
@@ -145,6 +152,31 @@ onMounted(load)
               <small>标题与摘要来自媒体公开 RSS，点击阅读原文。</small>
             </template>
             <p v-else>暂无媒体评论，赛后云端同步会自动补抓。</p>
+          </section>
+          <section class="player-stats" aria-label="球员赛后数据">
+            <h3>球员赛后数据 <small>本站评分 · 数据 ESPN</small></h3>
+            <template v-if="game.player_stats?.sides?.city?.players?.length">
+              <div v-for="side in game.is_home?(['city','opp'] as const):(['opp','city'] as const)" :key="side">
+                <h4>{{side==='city'?'曼城':opponent(game)}}</h4>
+                <div class="stat-list">
+                  <button v-for="pl in game.player_stats.sides[side]?.players" :key="pl.id"
+                    :aria-pressed="statPlayer?.id===pl.id" @click="statPlayer=statPlayer?.id===pl.id?undefined:pl">
+                    <span>{{pl.number}} {{eventName({id:pl.id,name:pl.name})}}{{pl.starter?'':' · 替补'}}</span>
+                    <b>{{pl.rating.toFixed(1)}}</b>
+                  </button>
+                </div>
+              </div>
+              <article v-if="statPlayer" class="stat-card">
+                <header><strong>{{statPlayer.number}} {{eventName({id:statPlayer.id,name:statPlayer.name})}}</strong>
+                  <span>本站评分 <b>{{statPlayer.rating.toFixed(1)}}</b></span></header>
+                <div v-for="g in statGroups(statPlayer)" :key="g.name">
+                  <h5>{{g.name}}</h5>
+                  <dl><div v-for="r in g.rows" :key="r[0]"><dt>{{r[0]}}</dt><dd>{{r[1]}}</dd></div></dl>
+                </div>
+                <small>ESPN 不提供每名球员的传球、触球、关键传球等数据，故不显示；本站评分为规则计算，非媒体评分。</small>
+              </article>
+            </template>
+            <p v-else>暂无球员数据，赛后云端同步会自动补抓。</p>
           </section>
           <a class="classic-link" :href="`https://www.espn.com/soccer/match/_/gameId/${game.external_id}`" target="_blank" rel="noopener">ESPN <ExternalLink/></a>
           <details v-for="side in game.is_home?(['city','opp'] as const):(['opp','city'] as const)" :key="side">

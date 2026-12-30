@@ -234,6 +234,11 @@ def refresh(*, retry_only=False):
     messages.extend(media_messages)
     if any(": " in m and not m.rsplit(": ",1)[-1].startswith("ok") for m in media_messages):
         failures.append("media")
+    from .player_stats import refresh_player_stats
+    stats_messages = refresh_player_stats(now)
+    messages.extend(stats_messages)
+    if any(": " in m and not m.rsplit(": ",1)[-1].startswith("ok") for m in stats_messages):
+        failures.append("player-stats")
     if os.getenv("IG_ACCESS_TOKEN") and os.getenv("IG_BUSINESS_ID"):
         for handle in os.getenv("IG_HANDLES", "").split(","):
             if handle:
