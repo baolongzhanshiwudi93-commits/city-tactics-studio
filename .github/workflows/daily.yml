@@ -2,7 +2,7 @@ name: City daily data
 on:
   schedule:
     # 每小时检查窗口，只有到期才访问数据源。
-    - cron: '22 * * * *'
+    - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
 permissions:
   contents: read
