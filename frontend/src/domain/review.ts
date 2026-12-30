@@ -3,11 +3,15 @@ export interface ReviewPlayer { role: string; x: number; y: number }
 export interface ReviewDimension { name: string; delta: number; note: string }
 export interface Review { strengths: string[]; risks: string[]; verdict: string; score: number; dimensions: ReviewDimension[] }
 
-const isGk = (p: ReviewPlayer) => /门将|GK/.test(p.role)
+const isGk = (p: ReviewPlayer) => /门将|^(G|GK)$/.test(p.role.trim().toUpperCase())
 const isFb = (p: ReviewPlayer) => /边后卫|左后卫|右后卫|翼卫|LB|RB|LWB|RWB/.test(p.role)
-const isDm = (p: ReviewPlayer) => /后腰|DM/.test(p.role)
-const isFw = (p: ReviewPlayer) => /中锋|前锋|边锋|CF|ST|LW|RW/.test(p.role)
-const isMid = (p: ReviewPlayer) => /中场|前腰|后腰|MF|AM|DM|CM/.test(p.role)
+// ESPN 角色码把 4-2-3-1 双后腰标成 LM/RM（y≈57、中路），只认 DM/后腰会误判“没有后腰”。
+// 显式后腰角色直接算；LM/RM/CM 等中场码落在中卫身前屏障区（y≥50 且中路）也算后腰。
+// 4-4-2 的 CM 站位 y≈47，不进屏障区，仍判无专职后腰。
+const isDm = (p: ReviewPlayer) => /后腰|防守型中场|^(DM|CDM|LDM|RDM)$/.test(p.role.trim().toUpperCase())
+  || (/^(LM|RM|CM|LCM|RCM|MF|M)$/.test(p.role.trim().toUpperCase()) && p.y >= 50 && Math.abs(p.x - 50) <= 28)
+const isFw = (p: ReviewPlayer) => /中锋|前锋|边锋|^(F|CF|ST|LW|RW|LF|RF)$/.test(p.role.trim().toUpperCase())
+const isMid = (p: ReviewPlayer) => /中场|前腰|后腰|^(MF|M|AM|DM|CDM|CM|LM|RM|LAM|RAM)$/.test(p.role.trim().toUpperCase())
 
 export function reviewTactics(players: ReviewPlayer[], formation = ''): Review {
   const outfield = players.filter(p => !isGk(p))

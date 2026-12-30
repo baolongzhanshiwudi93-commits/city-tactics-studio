@@ -1588,6 +1588,13 @@ const ROLES = [
 ];
 const ROLE_BY_ID = Object.fromEntries(ROLES.map((role) => [role.id, role]));
 function familyOfPosition(position) {
+    var code = String(position || "").trim().toUpperCase();
+    if (/^(G|GK)$/.test(code)) return "gk";
+    if (/^(DM|CDM|LDM|RDM)$/.test(code)) return "dm";
+    if (/^(CD|CB|CD-L|CD-R|LCB|RCB)$/.test(code)) return "cb";
+    if (/^(LB|RB|LWB|RWB)$/.test(code)) return "fb";
+    if (/^(LM|RM|CM|LCM|RCM|MF|M)$/.test(code)) return "cm";
+    if (/^(F|CF|ST|LW|RW|LF|RF)$/.test(code)) return "st";
     if (position === "门将")
         return "gk";
     if (position.includes("中卫") || position === "中卫")
@@ -4313,7 +4320,11 @@ function renderAnalysis() {
   if (inverted >= 2 && wideIn.length < 4) weaknesses.push('双边锋都内切，中路人挤人，边路宽度要靠边后卫一人撑');
   if (tagCount('finish') >= 3) strengths.push(tagCount('finish') + ' 名终结型角色，禁区内抢点层次分明');
   else if (tagCount('finish') <= 1) weaknesses.push('终结型角色偏少，传到禁区也可能没人完成最后一击');
-  var pivots = city.filter(function (p) { return familyOfPosition(p.role) === 'dm'; }).length;
+  var pivots = inSpots.filter(function (s) {
+    if (familyOfPosition(s.p.role) === 'dm') return true;
+    var code = String(s.p.role || '').trim().toUpperCase();
+    return /^(LM|RM|CM|LCM|RCM|MF|M)$/.test(code) && s.spot.y >= 50 && Math.abs(s.spot.x - 50) <= 28;
+  }).length;
   var holding = city.filter(function (p) {
     var r = roleOf(p);
     return r && ['dm-anchor', 'dm-halfback', 'dm-destroyer'].indexOf(r.id) >= 0;
