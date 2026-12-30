@@ -3,6 +3,7 @@ import { getJson } from '../api'
 import { playerName, eventName, positionName } from '../types'
 import type { Squad, Player, Goal, Page, ReplayMatch, Match, Injury, Entry } from '../types'
 import { slots } from './tactics'
+import { isGoalEvent } from './replayPick'
 
 const clubs:Record<string,string>={
   'Newcastle United':'纽卡斯尔联',Everton:'埃弗顿','Hull City':'赫尔城','Bradford City':'布拉德福德城',
@@ -18,7 +19,7 @@ export const beijing=(value:string)=>new Date(value).toLocaleString('zh-CN',{
   timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false})
 export const title=(m:Match)=>m.is_home?`曼城 vs ${opponent(m)}`:`${opponent(m)} vs 曼城`
 export const score=(m:Match,a=m.city_score,b=m.opponent_score)=>m.is_home?`${a} - ${b}`:`${b} - ${a}`
-export const matchGoals=(m:ReplayMatch)=>m.events.filter(e=>!e.shootout&&(e.scoringPlay||e.type==='own-goal'||/^goal(?:-|$)/.test(e.type)))
+export const matchGoals=(m:ReplayMatch)=>m.events.filter(isGoalEvent)
 export const recent=()=>getJson<Page<ReplayMatch>>('matches/?status=finished&page_size=10&lineups=1')
 export function reserves(entries:Entry[],injuries:Injury[]){
   const eligible=entries.filter(e=>!injuries.some(i=>!i.doubtful&&i.player.id===e.player.id))
