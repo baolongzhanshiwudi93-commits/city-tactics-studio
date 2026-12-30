@@ -18,6 +18,11 @@ export interface TeamTactics {
   attackRating?: number // 0~1，FM CA 映射，无数据 0.5
   defenseRating?: number
   formation?: string
+  substitutions?: EngineSubPlan[] // 换人计划，到分钟自动执行
+}
+export interface EngineSubPlan {
+  minute: number; outName: string; inName: string; outRole?: string
+  attackDelta?: number; defenseDelta?: number; finishingDelta?: number
 }
 export interface AgentSnapshot { team: 0 | 1; role: string; x: number; y: number; stamina: number }
 export interface MatchEvent {
@@ -118,7 +123,8 @@ const channelOf = (y: number): Channel => clamp(Math.floor(y / (PITCH.width / 5)
 
 export function simulateMatch(home: TeamTactics, away: TeamTactics, seed: number): MatchReport {
   const rng = mulberry32(seed)
-  const tactics = [home, away]
+  const tactics = [{ ...home }, { ...away }] // 换人会改评分，不污染调用方
+  const pendingSubs = tactics.map(t => [...(t.substitutions ?? [])].sort((a, b) => a.minute - b.minute))
   const agents: Agent[][] = [makeAgents(0, home, rng), makeAgents(1, away, rng)]
   const score = [0, 0]; const totalXG = [0, 0]; const shots = [0, 0]
   const passes = [0, 0]; const passesOk = [0, 0]; const possTicks = [0, 0]
@@ -132,6 +138,26 @@ export function simulateMatch(home: TeamTactics, away: TeamTactics, seed: number
   for (let seconds = 0; seconds < 90 * 60; seconds += TICK) {
     const minute = Math.floor(seconds / 60) + 1
     const second = seconds % 60
+    // 换人计划：到分钟自动换人，刷新该位置体能并按属性差调整球队评分
+    for (let team = 0 as 0 | 1; team <= 1; team = (team + 1) as 0 | 1) {
+      while (pendingSubs[team].length && pendingSubs[team][0].minute <= minute && second >= 3) {
+        const plan = pendingSubs[team].shift()!
+        const t = tactics[team]
+        t.attackRating = clamp((t.attackRating ?? 0.5) + (plan.attackDelta ?? 0), 0, 1)
+        t.defenseRating = clamp((t.defenseRating ?? 0.5) + (plan.defenseDelta ?? 0), 0, 1)
+        t.finishing = clamp(t.finishing + (plan.finishingDelta ?? 0), 0, 1)
+        const agent = agents[team].find(a => a.role === plan.outRole) ?? agents[team][10]
+        agent.stamina = 1
+        events.push({
+          minute, second: 1, team, fromThird: 1, fromChannel: 2, toThird: 1, toChannel: 2,
+          action: 'SUB', xG: 0, isGoal: false,
+          attPhase: 'PROGRESSION', defPhase: 'OOP_LOW', pressure: 0,
+          description: `${t.name} 换人：${plan.inName} 上，${plan.outName} 下`,
+          ballX: Math.round(owner.x * 10) / 10, ballY: Math.round(owner.y * 10) / 10,
+          agents: agents.flatMap(list => list.map(a => ({ team: a.team, role: a.role, x: Math.round(a.x * 10) / 10, y: Math.round(a.y * 10) / 10, stamina: Math.round(a.stamina * 100) / 100 }))),
+        })
+      }
+    }
     const attId = ownerTeam; const defId = (1 - attId) as 0 | 1
     const att = tactics[attId]; const def = tactics[defId]
     possTicks[attId]++

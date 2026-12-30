@@ -1,0 +1,287 @@
+<script setup lang="ts">
+// 战术工作台（阶段2a 布阵）：布阵→战术→模拟统一流程，数据走 MatchContext 同源。
+// 竖版球场拖拽站位、首发/替补互换、换人计划、对手英超真实名单+球员卡。
+import { computed, onMounted, ref } from 'vue'
+import { RouterLink } from 'vue-router'
+import { getJson } from '../api'
+import { playerName, type Page, type Player } from '../types'
+import { shapes, slots } from '../domain/tactics'
+import { useMatchContext } from '../stores/matchContext'
+import { attrsFromCa, buildHomeTactics, type PlayerAttrs, type SquadPlayer } from '../domain/matchContext'
+import { defaultTactics, simulateMatch, type MatchReport } from '../domain/simulation'
+
+const store = useMatchContext()
+const ctx = store.ctx
+const step = ref<'lineup' | 'tactics' | 'simulate'>('lineup')
+const note = ref('曼城名单加载中（ESPN 同步 · FM CA 属性）…')
+const selectedId = ref('')
+const pitchEl = ref<HTMLElement>()
+let dragId = ''
+
+const attrLabels: { key: keyof PlayerAttrs; label: string }[] = [
+  { key: 'pace', label: '速度' }, { key: 'pass', label: '传球' }, { key: 'shoot', label: '射门' },
+  { key: 'defend', label: '防守' }, { key: 'stamina', label: '体能' }, { key: 'form', label: '状态' },
+]
+const initials = (name: string) => name.replace(/[^A-Za-z ]/g, '').split(' ').filter(Boolean).map(w => w[0]).slice(0, 2).join('').toUpperCase() || name.slice(0, 2)
+
+/** 当前阵型默认站位（slots 为竖版百分比：y 大=门将端）。 */
+const formationSlots = computed(() => slots(ctx.homeFormation))
+function posOf(p: SquadPlayer, i: number) {
+  return ctx.homePositions[p.id] ?? formationSlots.value[i] ?? { x: 50, y: 50 }
+}
+function applyFormation(code: string) {
+  ctx.homeFormation = code
+  const target = slots(code)
+  ctx.homeSquad.forEach((p, i) => {
+    p.role = target[i].role
+    store.setPosition(p.id, { x: target[i].x, y: target[i].y })
+  })
+}
+function onPointerDown(e: PointerEvent, id: string) {
+  dragId = id; selectedId.value = id
+  ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+}
+function onPointerMove(e: PointerEvent) {
+  if (!dragId || !pitchEl.value) return
+  const r = pitchEl.value.getBoundingClientRect()
+  store.setPosition(dragId, { x: ((e.clientX - r.left) / r.width) * 100, y: ((e.clientY - r.top) / r.height) * 100 })
+}
+function onPointerUp() { dragId = '' }
+function tapBench(benchId: string) {
+  if (selectedId.value && ctx.homeSquad.some(p => p.id === selectedId.value)) {
+    store.swapStarter(selectedId.value, benchId)
+    selectedId.value = benchId
+  }
+}
+
+// 换人计划编辑
+const subMinute = ref(60), subOut = ref(''), subIn = ref(''), subError = ref('')
+function addSub() {
+  subError.value = store.addSubPlan({
+    id: `sub-${Date.now()}`, minute: subMinute.value,
+    outId: subOut.value || ctx.homeSquad[10]?.id, inId: subIn.value || ctx.homeBench[0]?.id,
+  }) ?? ''
+}
+const playerById = (id: string) => [...ctx.homeSquad, ...ctx.homeBench].find(p => p.id === id)
+
+// 对手
+interface OppPlayer { id: string; name_en: string; number: number | null; position: string; position_name: string; ca?: number | null }
+interface OppTeam { id: string; name_en: string; players: OppPlayer[]; ca_matched?: number; ca_total?: number }
+const ZH: Record<string, string> = { Arsenal: '阿森纳', Chelsea: '切尔西', Liverpool: '利物浦', 'Manchester United': '曼联', Tottenham: '热刺', 'Tottenham Hotspur': '热刺', 'Newcastle United': '纽卡斯尔', 'Aston Villa': '阿斯顿维拉', Everton: '埃弗顿', 'West Ham United': '西汉姆联', 'Brighton & Hove Albion': '布莱顿', 'Wolverhampton Wanderers': '狼队', 'Nottingham Forest': '诺丁汉森林', Fulham: '富勒姆', 'Crystal Palace': '水晶宫', Brentford: '布伦特福德', Bournemouth: '伯恩茅斯', 'Leeds United': '利兹联', Sunderland: '桑德兰', Burnley: '伯恩利', Coventry: '考文垂', 'Coventry City': '考文垂', 'Hull City': '赫尔城', 'Ipswich Town': '伊普斯维奇' }
+const oppTeams = ref<OppTeam[]>([])
+const oppTeam = computed(() => oppTeams.value.find(t => t.id === ctx.awayTeamId) ?? null)
+const oppCard = ref<OppPlayer | null>(null)
+const oppCardAttrs = computed(() => oppCard.value ? attrsFromCa(oppCard.value.ca, oppCard.value.position) : null)
+function pickOpponent(id: string) {
+  const t = oppTeams.value.find(x => x.id === id)
+  if (!t) return
+  ctx.awayTeamId = t.id; ctx.awayName = ZH[t.name_en] ?? t.name_en; oppCard.value = null
+}
+
+// 模拟步（简版，完整回放/蒙特卡洛在 /simulate，数据同源）
+const report = ref<MatchReport | null>(null)
+function runSim() {
+  const away = { ...defaultTactics(ctx.awayName), formation: ctx.awayFormation }
+  const cas = (oppTeam.value?.players ?? []).map(p => p.ca).filter((c): c is number => !!c).sort((a, b) => b - a).slice(0, 18)
+  if (cas.length) {
+    const rating = Math.min(1, Math.max(0, (cas.reduce((a, b) => a + b, 0) / cas.length - 100) / 80))
+    away.attackRating = rating; away.defenseRating = rating; away.finishing = rating; away.keeperRating = rating
+  }
+  report.value = simulateMatch(buildHomeTactics(ctx, defaultTactics('曼城')), away, ctx.seed >>> 0)
+  ctx.timeline = report.value.timeline
+}
+
+onMounted(async () => {
+  try {
+    const [players, profiles] = await Promise.all([
+      getJson<Page<Player>>('players/?page_size=100'),
+      getJson<{ ratings?: { data: Record<string, { ca: number }> } }>('players/profiles/').catch(() => ({} as { ratings?: { data: Record<string, { ca: number }> } })),
+    ])
+    const norm = (s: string) => s.normalize('NFKD').toLowerCase().replace(/[^a-z]/g, '')
+    const roster = players.results.filter(p => p.in_city_roster)
+    const toSquad = (p: Player): SquadPlayer => {
+      const ca = profiles.ratings?.data?.[norm(p.name_en)]?.ca ?? null
+      return { id: `city-${p.id}`, name: playerName(p), number: p.number, role: p.position,
+        position: p.position, photo: p.photo_url || '', ca, attrs: attrsFromCa(ca, p.position) }
+    }
+    const all = roster.map(toSquad).sort((a, b) => (b.ca ?? 0) - (a.ca ?? 0))
+    // 按位置凑首发：1 GK + 4 DF + 4 MF + 2 FW，不足用其余高 CA 补
+    const pick = (pos: string, n: number, used: Set<string>) => all.filter(p => p.position === pos && !used.has(p.id)).slice(0, n)
+    const used = new Set<string>(); const starters: SquadPlayer[] = []
+    for (const [pos, n] of [['GK', 1], ['DF', 4], ['MF', 4], ['FW', 2]] as const)
+      for (const p of pick(pos, n, used)) { starters.push(p); used.add(p.id) }
+    for (const p of all) { if (starters.length >= 11) break; if (!used.has(p.id)) { starters.push(p); used.add(p.id) } }
+    if (starters.length === 11) {
+      store.applyRealSquad(starters, all.filter(p => !used.has(p.id)))
+      if (!Object.keys(ctx.homePositions).length) applyFormation(ctx.homeFormation)
+      note.value = '曼城现役名单（ESPN 同步），属性来源 FM CA，可拖拽站位、点首发再点替补互换'
+    } else note.value = '曼城名单不足 11 人，暂用占位阵容'
+  } catch { note.value = '曼城名单接口暂不可用，暂用占位阵容' }
+  try {
+    const data = await getJson<{ teams: OppTeam[] }>('squad/opponents/')
+    oppTeams.value = data.teams ?? []
+    if (oppTeams.value.length && !oppTeam.value) pickOpponent(oppTeams.value[0].id)
+  } catch { /* 对手降级模板 */ }
+})
+</script>
+
+<template>
+  <main class="wb">
+    <h1>战术工作台</h1>
+    <nav class="steps" aria-label="工作台流程">
+      <button :class="{ on: step === 'lineup' }" @click="step = 'lineup'">1 布阵</button>
+      <button :class="{ on: step === 'tactics' }" @click="step = 'tactics'">2 战术</button>
+      <button :class="{ on: step === 'simulate' }" @click="step = 'simulate'">3 模拟</button>
+    </nav>
+
+    <section v-if="step === 'lineup'">
+      <p class="note">{{ note }}</p>
+      <div class="row">
+        <label>曼城阵型
+          <select :value="ctx.homeFormation" @change="applyFormation(($event.target as HTMLSelectElement).value)">
+            <option v-for="s in shapes" :key="s" :value="s">{{ s }}</option>
+          </select>
+        </label>
+        <label>对手
+          <select :value="ctx.awayTeamId" @change="pickOpponent(($event.target as HTMLSelectElement).value)" :disabled="!oppTeams.length">
+            <option v-if="!oppTeams.length" value="">模板对手（同步中）</option>
+            <option v-for="t in oppTeams" :key="t.id" :value="t.id">{{ ZH[t.name_en] ?? t.name_en }}</option>
+          </select>
+        </label>
+        <label>对手阵型
+          <select v-model="ctx.awayFormation">
+            <option v-for="s in shapes" :key="s" :value="s">{{ s }}</option>
+          </select>
+        </label>
+      </div>
+
+      <div ref="pitchEl" class="pitch" @pointermove="onPointerMove" @pointerup="onPointerUp">
+        <div class="line mid"></div><div class="circle"></div>
+        <div class="box top"></div><div class="box bottom"></div>
+        <button v-for="(p, i) in ctx.homeSquad" :key="p.id" class="chip"
+          :class="{ sel: selectedId === p.id }"
+          :style="{ left: posOf(p, i).x + '%', top: posOf(p, i).y + '%' }"
+          @pointerdown="onPointerDown($event, p.id)">
+          <span class="avatar">
+            <img v-if="p.photo" :src="p.photo" :alt="p.name" />
+            <span v-else>{{ initials(p.name) }}</span>
+            <b class="num">{{ p.number ?? '—' }}</b>
+          </span>
+          <span class="pname">{{ p.name }}</span>
+          <span class="prole">{{ p.role }}{{ p.ca ? ' · CA ' + p.ca : '' }}</span>
+        </button>
+      </div>
+
+      <h2>替补席 <small>点选首发后点替补即可互换</small></h2>
+      <div class="bench">
+        <button v-for="p in ctx.homeBench" :key="p.id" class="bench-card" @click="tapBench(p.id)">
+          <span class="avatar sm"><img v-if="p.photo" :src="p.photo" :alt="p.name" /><span v-else>{{ initials(p.name) }}</span><b class="num">{{ p.number ?? '—' }}</b></span>
+          <span>{{ p.name }}</span><small>{{ p.position }}{{ p.ca ? ' · CA ' + p.ca : '' }}</small>
+        </button>
+        <p v-if="!ctx.homeBench.length" class="note">替补名单加载中…</p>
+      </div>
+
+      <h2>换人计划</h2>
+      <div class="row">
+        <label>分钟 <input type="number" min="1" max="90" v-model.number="subMinute" class="min" /></label>
+        <label>下 <select v-model="subOut"><option value="">选首发</option>
+          <option v-for="p in ctx.homeSquad" :key="p.id" :value="p.id">{{ p.number ?? '' }} {{ p.name }}</option></select></label>
+        <label>上 <select v-model="subIn"><option value="">选替补</option>
+          <option v-for="p in ctx.homeBench" :key="p.id" :value="p.id">{{ p.number ?? '' }} {{ p.name }}</option></select></label>
+        <button class="primary" @click="addSub">添加</button>
+      </div>
+      <p v-if="subError" class="err">{{ subError }}</p>
+      <ul class="subs">
+        <li v-for="s in ctx.subPlans" :key="s.id">
+          {{ s.minute }}' {{ playerById(s.inId)?.name }} 上 · {{ playerById(s.outId)?.name }} 下
+          <button @click="store.removeSubPlan(s.id)">删除</button>
+        </li>
+        <li v-if="!ctx.subPlans.length" class="note">暂无换人计划，模拟时将按计划自动换人</li>
+      </ul>
+
+      <template v-if="oppTeam">
+        <h2>{{ ctx.awayName }}现役名单 <small>ESPN 名单 · FM CA，点球员看卡</small></h2>
+        <div class="bench">
+          <button v-for="pl in oppTeam.players" :key="pl.id || pl.name_en" class="bench-card" @click="oppCard = pl">
+            <span class="avatar sm away">{{ initials(pl.name_en) }}<b class="num">{{ pl.number ?? '—' }}</b></span>
+            <span>{{ pl.name_en }}</span><small>{{ pl.position }}{{ pl.ca ? ' · CA ' + pl.ca : '' }}</small>
+          </button>
+        </div>
+        <article v-if="oppCard && oppCardAttrs" class="opp-card">
+          <span class="avatar lg away">{{ initials(oppCard.name_en) }}</span>
+          <div>
+            <strong>{{ oppCard.number ?? '—' }}号 {{ oppCard.name_en }}</strong>
+            <div class="note">{{ ctx.awayName }} · {{ oppCard.position_name || oppCard.position }} · FM CA {{ oppCard.ca ?? '未匹配（中性值）' }}</div>
+            <div class="attr-grid"><span v-for="a in attrLabels" :key="a.key">{{ a.label }} <b>{{ oppCardAttrs[a.key] }}</b></span></div>
+          </div>
+          <button @click="oppCard = null">关闭</button>
+        </article>
+      </template>
+      <button class="primary next" @click="step = 'tactics'">下一步：战术 →</button>
+    </section>
+
+    <section v-else-if="step === 'tactics'">
+      <p class="note">六阶段战术设计（每阶段独立站位+预设模板）为阶段 2b，本步先用现有六阶段倾向，数据已与布阵同源。</p>
+      <RouterLink class="primary link" to="/lab">打开六阶段战术</RouterLink>
+      <button class="primary next" @click="step = 'simulate'">下一步：模拟 →</button>
+    </section>
+
+    <section v-else>
+      <p class="note">按当前布阵、换人计划与种子模拟（本站模拟推演，非真实预测）。完整回放动画与蒙特卡洛在模拟页，数据同源。</p>
+      <div class="row">
+        <label>种子 <input type="number" v-model.number="ctx.seed" class="seed" /></label>
+        <button class="primary" @click="runSim">开始模拟</button>
+        <RouterLink class="link" to="/simulate">完整模拟页（回放/蒙特卡洛）</RouterLink>
+      </div>
+      <div v-if="report" class="result">
+        <h2>曼城 {{ report.homeScore }} - {{ report.awayScore }} {{ ctx.awayName }}</h2>
+        <p>xG {{ report.homeXG.toFixed(2) }} - {{ report.awayXG.toFixed(2) }} · 射门 {{ report.homeShots }} - {{ report.awayShots }} · 控球 {{ report.homePossession }}%</p>
+        <ol class="events">
+          <li v-for="(e, i) in report.timeline.filter(e => e.isGoal || e.action === 'SUB')" :key="i">{{ e.minute }}' {{ e.description }}</li>
+        </ol>
+      </div>
+    </section>
+  </main>
+</template>
+
+<style scoped>
+.wb { max-width: 860px; margin: 0 auto; padding: 16px 16px 96px; }
+.note { opacity: .8; } .err { color: #f87171; }
+.steps { display: flex; gap: 8px; margin: 12px 0; }
+.steps button { flex: 1; padding: 12px; border-radius: 12px; border: 1px solid #6cabdd55; background: #6cabdd14; color: inherit; font-weight: 700; }
+.steps button.on { background: #6cabdd; color: #04121f; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 10px 0; }
+.row select, .row input { padding: 8px; border-radius: 8px; }
+.min { width: 64px; } .seed { width: 130px; }
+.primary { background: #6cabdd; color: #04121f; font-weight: 700; border: none; border-radius: 10px; padding: 10px 16px; cursor: pointer; }
+.primary.next { display: block; width: 100%; margin-top: 18px; padding: 14px; }
+.link { color: #6cabdd; }
+.pitch { position: relative; aspect-ratio: 68 / 105; max-height: 78vh; margin: 12px auto; width: min(100%, calc(78vh * 68 / 105));
+  background: repeating-linear-gradient(180deg, #14532d 0 10%, #166534 10% 20%);
+  border: 2px solid #ffffff88; border-radius: 14px; overflow: hidden; touch-action: none; }
+.line.mid { position: absolute; left: 0; right: 0; top: 50%; height: 2px; background: #ffffff66; }
+.circle { position: absolute; left: 50%; top: 50%; width: 34%; aspect-ratio: 1; transform: translate(-50%, -50%); border: 2px solid #ffffff66; border-radius: 50%; }
+.box { position: absolute; left: 22%; right: 22%; height: 13%; border: 2px solid #ffffff66; }
+.box.top { top: 0; border-top: none; } .box.bottom { bottom: 0; border-bottom: none; }
+.chip { position: absolute; transform: translate(-50%, -50%); background: none; border: none; color: #fff; cursor: grab;
+  display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 0; width: 74px; touch-action: none; }
+.chip.sel .avatar { outline: 3px solid #facc15; }
+.avatar { position: relative; width: 44px; height: 44px; border-radius: 50%; background: #6cabdd; color: #04121f;
+  display: grid; place-items: center; font-weight: 800; border: 2px solid #fff; overflow: visible; }
+.avatar img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
+.avatar.sm { width: 38px; height: 38px; } .avatar.lg { width: 56px; height: 56px; font-size: 20px; flex: none; }
+.avatar.away { background: #f87171; }
+.num { position: absolute; right: -6px; bottom: -4px; background: #04121f; color: #6cabdd; border-radius: 999px;
+  font-size: 11px; padding: 1px 6px; border: 1px solid #6cabdd; }
+.pname { font-size: 12px; font-weight: 700; text-shadow: 0 1px 4px #000; max-width: 74px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.prole { font-size: 10px; opacity: .9; text-shadow: 0 1px 4px #000; }
+.bench { display: flex; gap: 8px; overflow-x: auto; padding: 6px 2px 12px; }
+.bench-card { flex: none; width: 92px; display: flex; flex-direction: column; align-items: center; gap: 3px;
+  background: #6cabdd14; border: 1px solid #6cabdd44; border-radius: 12px; color: inherit; padding: 10px 6px; cursor: pointer; font-size: 12px; }
+.bench-card small { opacity: .75; }
+.subs { padding-left: 18px; } .subs li { margin: 6px 0; }
+.opp-card { display: flex; gap: 14px; align-items: flex-start; background: #6cabdd22; border: 1px solid #6cabdd55; border-radius: 12px; padding: 14px; }
+.attr-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 14px; margin: 8px 0; }
+.events { max-height: 240px; overflow: auto; padding-left: 22px; }
+@media (min-width: 760px) { .pitch { aspect-ratio: 68 / 105; } }
+</style>
