@@ -394,3 +394,48 @@ dialog .library {overflow-wrap:anywhere}
   .tools button,.tools .primary {padding-inline:6px;font-size:12px}
   .app-header nav a {font-size:10px}
 }
+
+/* UX 改进：引导/徽标/空状态/底部栏/高亮 */
+.help-btn{margin-left:auto;color:var(--muted);font-size:13px}
+.daily-badge{margin-left:0}
+.cache-banner{gap:12px;flex-wrap:wrap}
+.bottom-bar{display:none}
+.onboarding p{line-height:1.7;margin:12px 0 18px;color:#d3e0ed}
+.onboarding h2 small{color:var(--muted);font-size:12px}
+.onboarding .tools{justify-content:flex-end}
+.cred-badge{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:7px 14px;font-size:13px;font-weight:700;border-bottom:1px solid var(--rule);background:#6cabdd14;color:var(--accent)}
+.cred-badge small{font-weight:400;color:var(--muted)}
+.cred-badge[data-tone="official"]{background:#68dfb51c;color:var(--ok)}
+.cred-badge[data-tone="media"]{background:#fbbd6218;color:#ffcc83}
+.cred-badge[data-tone="mine"]{background:#ffffff0d;color:#d3e0ed}
+.arena{grid-template-rows:auto 54px minmax(0,1fr) auto auto}
+.shaping{position:absolute;z-index:5;background:#0b141bd9;padding:6px 12px;border-radius:6px;color:var(--accent)}
+.field{position:relative}
+mark{background:#fbbd6255;color:inherit;border-radius:2px;padding:0 1px}
+.injury-tag{font-style:normal;font-size:10px;color:#ff9e98;background:#ff625e22;border-radius:4px;padding:1px 4px;flex:none}
+.injury-filter{min-height:30px}
+.empty-state{display:grid;gap:6px;justify-items:center;text-align:center;padding:22px 14px;color:var(--muted);border:1px dashed var(--rule);border-radius:8px;margin:10px 0}
+.empty-state p{color:#d3e0ed;font-weight:600}
+.empty-state a{color:var(--accent)}
+.review-dims{margin:8px 0}
+.review-dims summary{cursor:pointer;color:var(--accent);font-size:13px}
+.review-dims ul{margin:6px 0;padding-left:18px;line-height:1.7;font-size:13px}
+.lab-note{padding:8px 16px;color:var(--muted);font-size:13px}
+.legacy-lab .skeleton,.film-shell .skeleton{display:grid;place-items:center;gap:10px;align-content:center}
+@media(max-width:930px){
+  .bottom-bar{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:20;background:#101822f2;border-top:1px solid var(--rule);height:58px;padding-bottom:env(safe-area-inset-bottom)}
+  .bottom-bar a{flex:1;flex-direction:column;gap:2px;font-size:10px;color:var(--muted);border-radius:0;height:100%}
+  .bottom-bar a svg{width:19px;height:19px}
+  .bottom-bar a.router-link-exact-active{color:var(--accent);box-shadow:inset 0 3px var(--sky)}
+  body{padding-bottom:58px}
+  .app-header nav{display:none}
+  .help-btn span{display:none}
+  .toast{bottom:70px}
+  .side{min-height:0}
+  .arena{height:auto;min-height:480px}
+  .cred-badge{font-size:12px;padding:6px 10px}
+}
+@media(max-width:400px){
+  .bottom-bar a span{font-size:9px}
+  .brand strong{font-size:13px}
+}

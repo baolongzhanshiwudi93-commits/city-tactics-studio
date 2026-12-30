@@ -23,11 +23,11 @@ const statGroups=(p:PlayerStat)=>[
   {name:'防守',rows:[['犯规',p.stats.foulsCommitted],['扑救',p.stats.saves],['失球',p.stats.goalsConceded]]},
 ].map(g=>({...g,rows:g.rows.filter(r=>r[1]!==undefined)}))
 function choose(m:ReplayMatch,i:number){
-  if(game.value?.id!==m.id){loaded.value=false;statPlayer.value=undefined}
+  if(game.value?.id!==m.id){loaded.value=false;statPlayer.value=undefined;armFilm()}
   game.value=m;goal.value=goals(m)[i];story.value=report(m);clip.value=i;take.value++
 }
 function pick(m:ReplayMatch){
-  if(game.value?.id!==m.id){loaded.value=false;statPlayer.value=undefined}
+  if(game.value?.id!==m.id){loaded.value=false;statPlayer.value=undefined;armFilm()}
   const sel=matchPick(m)
   game.value=m;goal.value=sel.goal;story.value=report(m);clip.value=sel.clip;take.value++
 }
@@ -48,7 +48,9 @@ async function reveal(){
   await nextTick()
   detail.value?.scrollIntoView({block:'start',behavior:'smooth'})
 }
-const busy=ref(true), error=ref(false), take=ref(0)
+const busy=ref(true), error=ref(false), take=ref(0), slowFilm=ref(false)
+let filmTimer:number|undefined
+function armFilm(){ slowFilm.value=false; window.clearTimeout(filmTimer); filmTimer=window.setTimeout(()=>{ if(!loaded.value) slowFilm.value=true },12000) }
 const goals=matchGoals
 const shot=computed(()=>{
   const e=goal.value
@@ -96,7 +98,7 @@ onMounted(load)
   <main class="replays">
     <h1><Trophy v-if="classic"/><Clapperboard v-else/>{{classic?'经典回顾':'近期回顾'}} <small>{{classic?'战术档案':'最近 10 场 · ESPN'}}</small></h1>
     <div v-if="busy" class="skeleton"></div>
-    <p v-else-if="!classic&&!games.length&&!error">暂无完赛记录</p>
+    <div v-else-if="!classic&&!games.length&&!error" class="empty-state"><p>暂无完赛记录</p><small>云端同步后这里会出现最近比赛，可先去自由推演排一套战术。</small><RouterLink to="/studio">去自由推演</RouterLink></div>
     <template v-else>
       <aside @click="reveal">
         <button v-if="error" @click="load">网络异常，当前为历史档案 · 重试</button>
@@ -126,7 +128,7 @@ onMounted(load)
         <div class="film-shell">
           <div v-if="!filmId" class="skeleton" role="status">暂无双方阵容详情</div>
           <template v-else>
-          <div v-if="!loaded" class="skeleton" role="status">正在载入双方阵容…</div>
+          <div v-if="!loaded" class="skeleton" role="status"><span>{{slowFilm?'载入较慢，可能是网络问题。':'正在载入双方阵容…'}}</span><button v-if="slowFilm" @click="take++;armFilm()">重新载入</button></div>
           <iframe :key="filmId" class="review-film" :data-feed="feed" :src="`/strategy.html?review=${filmId}#${clip}:${take}`" title="双方战术跑位示意" @load="loaded=true"/>
           </template>
         </div>
@@ -208,7 +210,7 @@ onMounted(load)
           <div v-else class="no-shot">本次进球暂无射门坐标</div>
         </div>
       </section>
-      <p v-else>本组比赛暂无可播放的进球事件。</p>
+      <div v-else class="empty-state"><p>本组比赛暂无可播放的进球事件。</p><small>可查看左侧其他比赛，或去经典回顾看战术档案。</small></div>
     </template>
   </main>
 </template>

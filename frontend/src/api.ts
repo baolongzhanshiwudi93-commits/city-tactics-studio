@@ -1,9 +1,22 @@
-// 浏览器只走同域公开路由，账号和阵容共用会话。
+// 浏览器只走同域公开路由。GET 自动重试，失败时用上次成功缓存兜底并通知外壳标注。
 export const apiBase = '/api'
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message) }
 }
-export async function getJson<T>(path: string): Promise<T> {
+const CACHE_PREFIX = 'city-api-cache-v1:'
+export interface CacheMeta { path: string; at: number }
+function readCache<T>(path: string): { data: T; at: number } | null {
+  try {
+    const raw = localStorage.getItem(CACHE_PREFIX + path)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    return parsed && 'data' in parsed && typeof parsed.at === 'number' ? parsed : null
+  } catch { return null }
+}
+function writeCache(path: string, data: unknown) {
+  try { localStorage.setItem(CACHE_PREFIX + path, JSON.stringify({ data, at: Date.now() })) } catch { /* 存储满则跳过 */ }
+}
+async function fetchOnce<T>(path: string): Promise<T> {
   const controller = new AbortController()
   const timer = window.setTimeout(() => controller.abort(), 8000)
   try {
@@ -15,4 +28,24 @@ export async function getJson<T>(path: string): Promise<T> {
     }
     return await response.json() as T
   } finally { window.clearTimeout(timer) }
+}
+export async function getJson<T>(path: string, retries = 2): Promise<T> {
+  let lastError: unknown
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const data = await fetchOnce<T>(path)
+      writeCache(path, data)
+      return data
+    } catch (e) {
+      lastError = e
+      if (e instanceof ApiError && e.status === 404) break
+      if (attempt < retries) await new Promise(r => window.setTimeout(r, 600 * (attempt + 1)))
+    }
+  }
+  const cached = readCache<T>(path)
+  if (cached) {
+    window.dispatchEvent(new CustomEvent<CacheMeta>('city-api-cache', { detail: { path, at: cached.at } }))
+    return cached.data
+  }
+  throw lastError
 }

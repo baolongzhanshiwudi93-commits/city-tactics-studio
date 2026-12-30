@@ -149,6 +149,7 @@ function remove(row: Snapshot) {
         </form>
         <template v-if="!cloud">
           <small>本场 · 本机保存</small>
+          <p v-if="!studio.custom.length" class="empty-state">还没有保存的战术<small>在上方输入名称保存当前阵型，下次可一键恢复。</small></p>
           <button v-for="(p,i) in studio.custom" :key="p.name" class="library" @click="restore(i)">
             {{p.name}}<small>{{p.board.formation}}</small>
           </button>

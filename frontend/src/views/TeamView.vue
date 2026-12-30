@@ -7,6 +7,7 @@ import { getJson } from '../api'
 import { playerName, positionName } from '../types'
 import type { Page, Player, Injury, Squad } from '../types'
 import {reserves} from '../domain/matches'
+import {highlightParts} from '../domain/ux'
 import roster from '../assets/profiles.json'
 
 type Group = { title:string; items:{label:string;value:number|null;max:number}[] }
@@ -45,7 +46,8 @@ function age(birth:string){
   return +now.slice(0,4)-+birth.slice(0,4)-Number(now.slice(5)<birth.slice(5))
 }
 const selection=ref('')
-const visible=computed(()=>cards.value.filter(p=>(tab.value==='ins'?!!p.post:tab.value==='loans'?!!p.loan:!p.loan)
+const onlyInjured=ref(false)
+const visible=computed(()=>cards.value.filter(p=>(!onlyInjured.value||!!p.availability)&&(tab.value==='ins'?!!p.post:tab.value==='loans'?!!p.loan:!p.loan)
   &&(!position.value||group(p)===position.value)&&(!selection.value||tab.value!=='squad'||p.group===selection.value)
   &&(!search.value.trim()||`${p.name} ${p.english} ${p.number} ${p.role} ${p.loan}`.toLowerCase().includes(search.value.toLowerCase()))))
 const onlineRating=()=>{
@@ -105,22 +107,24 @@ onMounted(load)
       <label><Search/><input v-model="search" placeholder="搜索球员、位置或球队" aria-label="搜索球员"/></label>
       <select v-model="position" aria-label="筛选位置"><option value="">全部位置</option><option v-for="p in ['GK','DF','MF','FW']" :key="p" :value="p">{{p}}</option></select>
       <select v-if="tab==='squad'" v-model="selection" aria-label="比赛名单"><option value="">全部名单</option><option>预计首发</option><option>预计替补</option><option>未进大名单</option></select>
+      <label class="layer">仅看伤停<input role="switch" type="checkbox" v-model="onlyInjured"/></label>
       <span>{{visible.length}} 名球员</span>
     </div>
     <div v-if="tab==='ins'" class="ins-note">
       <Activity/>{{posts.some(p=>p.checked)?'已授权账号按日核对，其他账号显示存档。':`Instagram 历史快照 · ${archive.checked} 核对 · 尚未接入授权更新`}}
     </div>
     <small v-if="tab==='loans'">外租档案 · {{archive.checked}}</small>
+    <small class="medical">伤停信息可能不完整，以俱乐部官方消息为准；能力数据为 FM27 档案核对值。</small>
     <div class="player-grid">
       <button v-for="p in visible" :key="p.english" class="player-card" @click="open(p)">
         <img v-if="pic(p.name)||p.photo" :src="pic(p.name)||p.photo" alt="" loading="lazy"/>
         <span v-else class="portrait" aria-hidden="true">{{p.number||p.pos}}</span>
-        <span class="player-main"><strong>{{p.name}} <small v-if="p.availability" class="absence">{{p.availability}}</small></strong><small>{{p.role}} · #{{p.number||'—'}} {{p.group}}</small>
+        <span class="player-main"><strong><template v-for="(part,i) in highlightParts(p.name,search)" :key="i"><mark v-if="part.hit">{{part.text}}</mark><template v-else>{{part.text}}</template></template> <small v-if="p.availability" class="absence">⚕ {{p.availability}}</small></strong><small>{{p.role}} · #{{p.number||'—'}} {{p.group}}</small>
           <small v-if="tab==='ins'&&p.post">@{{p.post.handle}} · {{p.post.dateBeijing}}</small>
           <small v-else>{{p.loan||p.english}}</small></span>
         <span class="overall"><b>{{p.ovr||'—'}}</b><small>{{p.pos}}</small></span>
       </button>
-      <p v-if="!visible.length" class="empty">没有符合条件的球员</p>
+      <div v-if="!visible.length" class="empty-state"><p>没有符合条件的球员</p><small>试试清空搜索或筛选；伤停信息可能不完整，无记录不代表全员健康。</small><button @click="search='';position='';selection='';onlyInjured=false">清空筛选</button></div>
     </div>
     <dialog ref="dialog" class="profile-dialog" aria-labelledby="profile-name" @click.self="dialog?.close()" @close="close">
       <article v-if="selected" class="profile">
