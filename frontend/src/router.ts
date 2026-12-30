@@ -14,6 +14,7 @@ export default createRouter({
     { path: '/replays', name: 'replays', component: ReplaysView },
     { path: '/team', name: 'team', component: () => import('./views/TeamView.vue') },
     { path: '/lab', name: 'lab', component: () => import('./views/LabView.vue') },
+    { path: '/simulate', name: 'simulate', component: () => import('./views/SimulationView.vue') },
     { path: '/status', name: 'status', component: StatusView },
     { path: '/:pathMatch(.*)*', component:()=>import('./views/NotFound.vue') },
   ],
