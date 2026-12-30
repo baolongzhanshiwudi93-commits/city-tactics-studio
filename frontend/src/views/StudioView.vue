@@ -11,6 +11,7 @@ import { getJson } from '../api'
 import { phases, playerName, positionName, presets } from '../types'
 import { shapes } from '../domain/tactics'
 import { reviewTactics } from '../domain/review'
+import { predictionBadge, highlightParts } from '../domain/ux'
 import { opponent, beijing, reserves } from '../domain/matches'
 import TacticsPitch from '../components/TacticsPitch.vue'
 import PlayerAvatar from '../components/PlayerAvatar.vue'
@@ -31,6 +32,10 @@ function copy(){
   confirmCopy.value?.close(); s.useReference(); changeTab('xi'); panel.value='pitch'
 }
 const tab = ref<'xi'|'bench'|'team'|'out'>('xi')
+const onlyInjured = ref(false)
+const badge = computed(()=>predictionBadge({reference:s.reference, press:s.press?.publisher, official:!!q.value?.official?.city}))
+const shaping = ref(false)
+function changeFormation(e: Event){ shaping.value=true; const v=(e.target as HTMLSelectElement).value; requestAnimationFrame(()=>{ s.formation(v); shaping.value=false }) }
 const query = ref(''), pos = ref(''), panel = ref('pitch')
 const picker = ref<HTMLInputElement>(), dialog = ref<InstanceType<typeof BoardLibrary>>(), root = ref<HTMLElement>()
 const focus = ref(false), playing = ref(false)
@@ -42,7 +47,7 @@ const bench=computed(()=>props.forecast?reserves(b.value?.bench||[],absences.val
 const omitted=computed(()=>b.value?.bench.filter(p=>!bench.value.some(e=>e.player.id===p.player.id))||[])
 const list = computed(() => {
   const items = tab.value==='team' ? s.players : (tab.value==='xi'? b.value?.xi:tab.value==='out'?omitted.value:bench.value)?.map(p=>({...p.player,number:p.number})) || []
-  return items.filter(p=>(!pos.value||p.position===pos.value) &&
+  return items.filter(p=>(!onlyInjured.value||injuryIds.value.has(p.id)) && (!pos.value||p.position===pos.value) &&
     `${playerName(p)} ${p.name_en} ${p.number}`.toLowerCase().includes(query.value.trim().toLowerCase()))
 })
 const cfg = computed(()=>b.value?.settings[b.value.phase])
@@ -98,6 +103,11 @@ async function fullscreen(){
   try { await root.value?.requestFullscreen() } catch { /* 手机浏览器回退到专注布局 */ }
 }
 function syncFocus(){focus.value=!!document.fullscreenElement}
+async function shareLink(){
+  const url = location.href
+  try { await navigator.clipboard.writeText(url); s.notice='分享链接已复制，可粘贴发送。' }
+  catch { s.notice='复制失败，请手动复制浏览器地址栏链接。' }
+}
 function download(){
   const a=document.createElement('a')
   a.href=URL.createObjectURL(new Blob([JSON.stringify(b.value)],{type:'application/json'}))
@@ -158,7 +168,7 @@ onBeforeUnmount(()=>{stop();document.removeEventListener('fullscreenchange',sync
       <button @click="s.load()">重试</button><RouterLink v-if="forecast" to="/studio">玩家自定义</RouterLink></div>
     <div v-else-if="updateReady" class="warning" role="status">有新的比赛数据<button :disabled="playing" @click="s.load()">更新阵容</button></div>
     <div v-if="s.notice" class="toast" role="status">{{s.notice}}<button aria-label="关闭" @click="s.notice=''"><X/></button></div>
-    <div v-if="s.loading" class="skeleton" aria-label="正在读取阵容"></div>
+    <div v-if="s.loading" class="skeleton" role="status" aria-label="正在读取阵容">正在读取阵容…网络慢时会自动重试，失败将显示缓存数据。</div>
     <template v-else-if="b && cfg && q">
       <div class="mobile-tabs seg">
         <button v-for="(name,id) in {squad:'阵容',pitch:'球场',tactics:'战术'}" :key="id" :aria-pressed="panel===id" @click="panel=id">{{name}}</button>
@@ -178,18 +188,20 @@ onBeforeUnmount(()=>{stop();document.removeEventListener('fullscreenchange',sync
             <div v-for="p in list" :key="p.id" class="row" :class="{active:p.id===s.selectedId}">
               <button class="person" :disabled="playing" @click="s.reference||tab==='out'?$router.push({path:'/team',query:{player:playerName(p)}}):choose(p.id)" :title="playerName(p)">
                 <small>{{p.number??'·'}}</small><PlayerAvatar :player="p"/>
-                <span>{{playerName(p)}}</span>
-                <i v-if="injuryIds.has(p.id)" title="有伤停记录"></i>
+                <span><template v-for="(part,i) in highlightParts(playerName(p),query)" :key="i"><mark v-if="part.hit">{{part.text}}</mark><template v-else>{{part.text}}</template></template></span>
+                <i v-if="injuryIds.has(p.id)" title="伤停记录（信息可能不完整）" aria-label="伤停"></i><em v-if="injuryIds.has(p.id)" class="injury-tag">伤停</em>
                 <b :class="p.position">{{p.position}}</b>
               </button>
               <RouterLink :to="{path:'/team',query:{player:playerName(p)}}" class="icon" :aria-label="`${playerName(p)} 能力卡`" title="能力卡"><IdCard/></RouterLink>
               <button v-if="tab==='xi'&&!s.reference" :disabled="playing" class="icon" :aria-label="`换下 ${playerName(p)}`" title="换下" @click="replace(p.id)"><ArrowLeftRight/></button>
             </div>
-            <p v-if="!list.length" class="empty">暂无符合条件的球员</p>
+            <div v-if="!list.length" class="empty-state"><p>没有符合条件的球员</p><small>试试清空搜索或切换位置/名单筛选。</small><button @click="query='';pos='';onlyInjured=false">清空筛选</button></div>
           </div>
-          <small class="medical">{{absences.length?absences.map(i=>`${playerName(i.player)} · ${i.doubtful?'出战存疑':'预计缺阵'}`).join('，'):'伤停信息尚未确认'}}</small>
+          <label class="layer injury-filter">仅看伤停<input role="switch" type="checkbox" v-model="onlyInjured"/></label>
+          <small class="medical">{{absences.length?absences.map(i=>`${playerName(i.player)} · ${i.doubtful?'出战存疑':'预计缺阵'}`).join('，'):'暂无已确认伤停记录'}} · 伤停信息可能不完整，不代表全员健康</small>
         </aside>
         <section class="arena">
+          <div class="cred-badge" :data-tone="badge.tone" role="status">{{badge.label}}<small v-if="s.reference&&s.press">来源 {{s.press.publisher}} · {{s.press.published}}，站位为示意，以官方名单为准</small><small v-else-if="s.reference">依据近期首发与已知伤停推算，并非官方名单</small></div>
           <div v-if="s.reference" class="phasebar press-picker">
             <select v-model="s.sourceIndex" aria-label="预测来源">
               <option v-for="(p,i) in q.press_predictions" :key="p.publisher" :value="i">{{p.publisher}}</option>
@@ -204,17 +216,21 @@ onBeforeUnmount(()=>{stop();document.removeEventListener('fullscreenchange',sync
               @click="s.setPhase(phase.id)">{{phase.name}}</button>
             <button class="icon" :title="focus?'退出全屏':'全屏'" aria-label="切换全屏" @click="fullscreen"><Minimize v-if="focus"/><Maximize v-else/></button>
           </div>
-          <div class="field"><TacticsPitch :playing="playing"/></div>
+          <div class="field"><p v-if="shaping" class="shaping" role="status">阵型切换中…</p><TacticsPitch :playing="playing"/></div>
           <details v-if="review" class="sharp-review" open>
             <summary>战术锐评 <b>{{review.score}} 分</b></summary>
             <p class="verdict">{{review.verdict}}</p>
             <h4>优点</h4><ul><li v-for="t in review.strengths" :key="t">{{t}}</li></ul>
             <h4>隐患</h4><ul><li v-for="t in review.risks" :key="t">{{t}}</li></ul>
+            <details class="review-dims"><summary>分数怎么算的？</summary>
+              <ul><li v-for="(d,i) in review.dimensions" :key="i">{{d.name}} <b>{{d.delta>0?'+':''}}{{d.delta}}</b> · {{d.note}}</li></ul>
+              <small>基准 60 分，各维度规则加减后封顶 98、下限 5。</small></details>
             <small>规则引擎即时生成，不依赖 AI；拖动站位或换阵型后自动更新。</small>
           </details>
           <div v-if="s.reference" class="tools">
             <button class="primary" @click="confirmCopy?.showModal()"><Copy/>复制到我的预测</button>
             <button @click="switchView(false)">打开我的预测</button>
+            <button @click="shareLink">复制分享链接</button>
           </div>
           <div v-else class="tools">
             <button title="撤销" aria-label="撤销" :disabled="!s.history.length||playing" @click="s.undo"><Undo2/></button>
@@ -224,6 +240,7 @@ onBeforeUnmount(()=>{stop();document.removeEventListener('fullscreenchange',sync
             <button title="导入战术" :disabled="playing" @click="picker?.click()"><Upload/><span>导入</span></button>
             <input ref="picker" type="file" accept=".json" hidden @change="read"/>
             <button title="导出战术" :disabled="playing" @click="download"><Download/><span>导出</span></button>
+            <button title="复制分享链接" @click="shareLink"><span>分享链接</span></button>
           </div>
         </section>
         <aside v-if="s.reference" class="tactics side reference-info">
@@ -258,7 +275,7 @@ onBeforeUnmount(()=>{stop();document.removeEventListener('fullscreenchange',sync
               <label class="layer">模拟对手 4-4-2<input role="switch" type="checkbox" :checked="b.motion.opponent" @change="s.remember();b.motion.opponent=!b.motion.opponent"/></label>
             </section>
             <label class="cap">基础阵型
-              <span class="shape"><select :value="b.formation" @change="s.formation(($event.target as HTMLSelectElement).value)">
+              <span class="shape"><select :value="b.formation" @change="changeFormation">
                 <option v-for="shape in new Set([...shapes,b.formation])" :key="shape">{{shape}}</option>
               </select><ChevronDown/></span>
             </label>
