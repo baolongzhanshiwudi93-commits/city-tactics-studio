@@ -134,6 +134,18 @@ onMounted(load)
         <a class="classic-link" v-if="story.link" :href="story.link" target="_blank" rel="noopener">{{story.source}}<ExternalLink/></a>
         </template>
         <template v-if="game">
+          <section class="media-comments" aria-label="媒体评论">
+            <h3>媒体评论</h3>
+            <template v-if="game.media?.articles?.length">
+              <article v-for="a in game.media.articles" :key="a.url">
+                <small>{{a.source}}{{a.published?' · '+beijing(a.published):''}}</small>
+                <a :href="a.url" target="_blank" rel="noopener">{{a.title}} <ExternalLink/></a>
+                <p v-if="a.summary">{{a.summary}}</p>
+              </article>
+              <small>标题与摘要来自媒体公开 RSS，点击阅读原文。</small>
+            </template>
+            <p v-else>暂无媒体评论，赛后云端同步会自动补抓。</p>
+          </section>
           <a class="classic-link" :href="`https://www.espn.com/soccer/match/_/gameId/${game.external_id}`" target="_blank" rel="noopener">ESPN <ExternalLink/></a>
           <details v-for="side in game.is_home?(['city','opp'] as const):(['opp','city'] as const)" :key="side">
             <summary>{{side==='city'?'曼城':opponent(game)}} · {{game.official?.[side]?.formation}} · 首发与替补</summary>

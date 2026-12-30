@@ -45,3 +45,13 @@ span { margin-left: auto; }
 span::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 span[data-state="正常"] { color: var(--ok); }
 span[data-state="无法连接"], p { color: var(--error); }
+
+/* 战术锐评与媒体评论：移动端不横向溢出 */
+.sharp-review{margin-top:10px;border:1px solid var(--border,#2a3a4d);border-radius:12px;padding:10px 14px;max-width:100%}
+.sharp-review summary{cursor:pointer;font-weight:700}
+.sharp-review .verdict{font-size:15px;line-height:1.6}
+.sharp-review ul{margin:4px 0 8px;padding-left:18px;line-height:1.6}
+.media-comments{margin-top:14px;max-width:100%}
+.media-comments article{border-top:1px solid var(--border,#2a3a4d);padding:8px 0}
+.media-comments a{display:block;font-weight:600;overflow-wrap:anywhere}
+.media-comments p{margin:4px 0;line-height:1.55;overflow-wrap:anywhere}
