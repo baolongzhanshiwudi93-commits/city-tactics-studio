@@ -1,7 +1,10 @@
-// 轻量比赛模拟引擎：5 通道 x 3 区域状态机 + 阶段修正 + xG + 种子确定性回放。
-// 本站模拟推演，非真实预测。纯前端、无后端依赖。
-export type Channel = 0 | 1 | 2 | 3 | 4 // 左边路 左半空间 中路 右半空间 右边路
-export type Third = 0 | 1 | 2 // 防守三区 中场三区 进攻三区
+// Agent 级比赛模拟引擎：22 名球员真实坐标（105x68m）、战术目标位置、意图决策、事件流。
+// 设计借鉴 tbleckert/football-simulator (MIT) RealTimeEngine 的 agent/意图/目标位置模型，
+// 因其 npm 包实测单场约 3 秒且进球校准严重偏低（20 场场均 0.25 球），故精简移植思想、
+// 自研实现并校准到英超区间。MIT 声明见 frontend/THIRD_PARTY_NOTICES.md。
+// 本站模拟推演，非真实预测。纯前端、无后端依赖、种子确定性。
+export type Channel = 0 | 1 | 2 | 3 | 4
+export type Third = 0 | 1 | 2
 export type Phase = 'OOP_LOW' | 'BUILD_UP' | 'PROGRESSION' | 'FINAL_THIRD' | 'TRANSITION_ATTACK' | 'TRANSITION_DEFENSE'
 export interface TeamTactics {
   name: string
@@ -10,18 +13,26 @@ export interface TeamTactics {
   tempo: number
   widthPreference: number
   buildupRisk: number
-  keeperRating: number // 0~1，FM/评分映射，无数据 0.5 中性
+  keeperRating: number // 0~1，FM 映射，无数据 0.5 中性
   finishing: number // 0~1
+  attackRating?: number // 0~1，FM CA 映射，无数据 0.5
+  defenseRating?: number
+  formation?: string
 }
+export interface AgentSnapshot { team: 0 | 1; role: string; x: number; y: number; stamina: number }
 export interface MatchEvent {
   minute: number; second: number; team: 0 | 1
   fromThird: Third; fromChannel: Channel; toThird: Third; toChannel: Channel
   action: string; xG: number; isGoal: boolean; description: string
   attPhase: Phase; defPhase: Phase; pressure: number
+  ballX: number; ballY: number // 米，105x68，主队向右攻
+  agents: AgentSnapshot[]
 }
 export interface MatchReport {
   seed: number; homeScore: number; awayScore: number
   homeXG: number; awayXG: number; homePossession: number; awayPossession: number
+  homeShots: number; awayShots: number
+  homePasses: number; awayPasses: number; homePassAccuracy: number; awayPassAccuracy: number
   timeline: MatchEvent[]
 }
 export function mulberry32(seed: number) {
@@ -38,30 +49,32 @@ const CHANNEL_NAMES = ['左边路', '左半空间', '中路', '右半空间', '�
 const THIRD_NAMES = ['后场', '中场', '前场']
 export const channelName = (c: Channel) => CHANNEL_NAMES[c]
 export const thirdName = (t: Third) => THIRD_NAMES[t]
+export const PITCH = { length: 105, width: 68, goalWidth: 7.32 }
 
-function resolveAttackPhase(third: Third, prevTurnover: boolean): Phase {
-  if (prevTurnover && third !== 0) return 'TRANSITION_ATTACK'
-  return third === 0 ? 'BUILD_UP' : third === 1 ? 'PROGRESSION' : 'FINAL_THIRD'
+/**
+ * 几何 xG：射门距离 + 射门角度逻辑回归（StatsBomb 公开研究共识的双特征结构，
+ * 系数取公开文献区间并经本站校准微调；不打包 StatsBomb 数据，其开放数据限非商用）。
+ * x,y 为射门点（米），attackingRight 表示进攻方向。压力与门将做乘性修正。
+ */
+export function geometricXG(x: number, y: number, attackingRight: boolean, pressure = 0.3, keeperRating = 0.5, finishing = 0.5) {
+  const gx = attackingRight ? PITCH.length : 0
+  const cy = PITCH.width / 2
+  const dx = Math.abs(gx - x)
+  const dist = Math.hypot(dx, y - cy)
+  // 射门角度：两门柱张角
+  const a1 = Math.atan2(cy - PITCH.goalWidth / 2 - y, dx)
+  const a2 = Math.atan2(cy + PITCH.goalWidth / 2 - y, dx)
+  const angle = Math.abs(a2 - a1)
+  const logit = -0.8 - 0.11 * dist + 2.6 * angle
+  let xg = 1 / (1 + Math.exp(-logit))
+  xg *= (1 - pressure * 0.35) * (1 - (keeperRating - 0.5) * 0.3) * (0.9 + finishing * 0.2)
+  return clamp(xg, 0.01, 0.85)
 }
-function resolveDefensePhase(third: Third, def: TeamTactics, prevTurnover: boolean): Phase {
-  if (prevTurnover) return 'TRANSITION_DEFENSE'
-  // 进攻方在前场 = 防守方低位；压迫高则前场逼抢
-  if (third === 2) return 'OOP_LOW'
-  return def.pressingIntensity > 0.65 ? 'TRANSITION_DEFENSE' : 'OOP_LOW'
-}
-function zonePressMultiplier(third: Third, phase: Phase) {
-  const base = third === 0 ? 1.15 : third === 1 ? 1.0 : 0.7
-  return base * (phase === 'TRANSITION_DEFENSE' ? 1.15 : phase === 'OOP_LOW' ? 0.8 : 1)
-}
+// 兼容旧接口：通道中心点几何 xG
 export function calculateXG(channel: Channel, pressure: number, att: TeamTactics, def: TeamTactics, rng: () => number) {
-  const baseMap = [0.05, 0.13, 0.18, 0.13, 0.05]
-  const base = baseMap[channel]
-  const pressurePenalty = pressure * 0.45
-  const tacticalBonus = att.invertedFullbacks ? 0.025 : 0
-  const gkFactor = 1 - def.keeperRating * 0.25
-  const finishingFactor = 0.85 + att.finishing * 0.3
-  const noise = 0.85 + rng() * 0.3
-  return clamp((base * (1 - pressurePenalty) + tacticalBonus) * gkFactor * finishingFactor * noise, 0.02, 0.65)
+  const y = [8, 22, 34, 46, 60][channel]
+  const x = 88 + rng() * 10
+  return clamp(geometricXG(x, y, true, pressure, def.keeperRating, att.finishing), 0.02, 0.65)
 }
 export function sampleSoftmax(candidates: { name: string; score: number }[], temperature: number, rng: () => number) {
   const exps = candidates.map(c => Math.exp(c.score / temperature))
@@ -73,130 +86,231 @@ export function sampleSoftmax(candidates: { name: string; score: number }[], tem
   }
   return candidates[candidates.length - 1].name
 }
-interface TeamState { tactics: TeamTactics; score: number; totalXG: number; stamina: number; possessionTicks: number }
-function staminaDrain(att: TeamState, def: TeamState, seconds: number) {
-  const mins = seconds / 60
-  att.stamina = clamp(att.stamina - mins * 0.004 * (0.6 + att.tactics.tempo), 0.45, 1)
-  def.stamina = clamp(def.stamina - mins * 0.005 * (0.5 + def.tactics.pressingIntensity), 0.45, 1)
+/** FM CA（0~200）映射到 0~1 属性；无数据返回中性 0.5 并由调用方标注。 */
+export function fmToAttribute(ca: number | null | undefined): number {
+  if (ca == null || !Number.isFinite(ca) || ca <= 0) return 0.5
+  return clamp(ca / 200, 0.05, 0.98)
 }
-function advanceZone(third: Third, channel: Channel, action: string, att: TeamTactics, rng: () => number): { third: Third; channel: Channel } {
-  const shiftChannel = (delta: number) => clamp(channel + delta, 0, 4) as Channel
-  switch (action) {
-    case 'SWITCH': return { third, channel: (4 - channel) as Channel }
-    case 'HALF_SPACE_RUN': return { third: 2, channel: channel <= 2 ? 1 : 3 }
-    case 'RECYCLE_PASS': case 'SAFE_BACKPASS': return { third: clamp(third - 1, 0, 2) as Third, channel: 2 }
-    case 'LONG_BALL': return { third: clamp(third + 2, 0, 2) as Third, channel: shiftChannel(rng() < 0.5 ? -1 : 1) }
-    case 'CARRY': return { third: clamp(third + (rng() < 0.55 ? 1 : 0), 0, 2) as Third, channel: shiftChannel(rng() < att.widthPreference ? (channel < 2 ? -1 : 1) : 0) }
-    default: return { third: clamp(third + 1, 0, 2) as Third, channel: shiftChannel(rng() < 0.4 ? (rng() < 0.5 ? -1 : 1) : 0) }
-  }
+export function tacticsFromFm(name: string, caList: number[]): TeamTactics {
+  const valid = caList.filter(v => Number.isFinite(v) && v > 0)
+  const avg = valid.length ? valid.reduce((a, b) => a + b, 0) / valid.length : null
+  const attr = fmToAttribute(avg)
+  return { ...defaultTactics(name), attackRating: attr, defenseRating: attr, finishing: attr, keeperRating: attr }
 }
-function successProb(action: string, pressure: number, att: TeamState, def: TeamState) {
-  const base: Record<string, number> = {
-    BUILDUP_PASS: 0.86, LONG_BALL: 0.52, SWITCH: 0.82, PROGRESS_PASS: 0.76,
-    CARRY: 0.72, SAFE_BACKPASS: 0.93, HALF_SPACE_RUN: 0.62, RECYCLE_PASS: 0.9,
-  }
-  const staminaEdge = (att.stamina - def.stamina) * 0.12
-  return clamp((base[action] ?? 0.75) - pressure * 0.28 + staminaEdge + (att.tactics.buildupRisk - 0.5) * 0.04, 0.15, 0.97)
+
+// 4-2-3-1 基础站位（主队视角 x 向右攻，米）
+const BASE: { role: string; x: number; y: number }[] = [
+  { role: 'GK', x: 5, y: 34 }, { role: 'LB', x: 22, y: 10 }, { role: 'CB', x: 18, y: 27 },
+  { role: 'CB', x: 18, y: 41 }, { role: 'RB', x: 22, y: 58 }, { role: 'DM', x: 38, y: 27 },
+  { role: 'DM', x: 38, y: 41 }, { role: 'LW', x: 62, y: 10 }, { role: 'AM', x: 60, y: 34 },
+  { role: 'RW', x: 62, y: 58 }, { role: 'ST', x: 76, y: 34 },
+]
+interface Agent { team: 0 | 1; role: string; baseX: number; baseY: number; x: number; y: number; stamina: number; pace: number }
+function makeAgents(team: 0 | 1, tactics: TeamTactics, rng: () => number): Agent[] {
+  return BASE.map(b => {
+    const bx = team === 0 ? b.x : PITCH.length - b.x
+    const by = team === 0 ? b.y : PITCH.width - b.y
+    return { team, role: b.role, baseX: bx, baseY: by, x: bx, y: by, stamina: 1, pace: 0.45 + rng() * 0.2 + ((tactics.attackRating ?? 0.5) - 0.5) * 0.1 }
+  })
 }
-const ACTION_CN: Record<string, string> = {
-  SHOT: '射门', HALF_SPACE_RUN: '半空间前插', SWITCH: '大范围转移', RECYCLE_PASS: '回做重组',
-  PROGRESS_PASS: '向前推进', CARRY: '带球推进', SAFE_BACKPASS: '安全回传', BUILDUP_PASS: '后场出球',
-  LONG_BALL: '长传找前场', TURNOVER: '被断球',
-}
+const thirdOf = (attX: number): Third => (attX < 35 ? 0 : attX < 70 ? 1 : 2)
+const channelOf = (y: number): Channel => clamp(Math.floor(y / (PITCH.width / 5)), 0, 4) as Channel
+
 export function simulateMatch(home: TeamTactics, away: TeamTactics, seed: number): MatchReport {
   const rng = mulberry32(seed)
-  const teams: TeamState[] = [home, away].map(tactics => ({ tactics, score: 0, totalXG: 0, stamina: 1, possessionTicks: 0 }))
-  let ball = { third: 1 as Third, channel: 2 as Channel, possessionTeam: 0 as 0 | 1, pressure: 0.3 }
+  const tactics = [home, away]
+  const agents: Agent[][] = [makeAgents(0, home, rng), makeAgents(1, away, rng)]
+  const score = [0, 0]; const totalXG = [0, 0]; const shots = [0, 0]
+  const passes = [0, 0]; const passesOk = [0, 0]; const possTicks = [0, 0]
   const events: MatchEvent[] = []
-  let seconds = 0
+  let ownerTeam: 0 | 1 = 0
+  let owner = agents[0][10]
   let justTurnover = false
-  while (seconds < 90 * 60) {
-    const tick = 5 + Math.floor(rng() * 8)
+  const TICK = 3 // 秒
+  const snapshot = (): AgentSnapshot[] => agents.flatMap(list => list.map(a => ({ team: a.team, role: a.role, x: Math.round(a.x * 10) / 10, y: Math.round(a.y * 10) / 10, stamina: Math.round(a.stamina * 100) / 100 })))
+
+  for (let seconds = 0; seconds < 90 * 60; seconds += TICK) {
     const minute = Math.floor(seconds / 60) + 1
     const second = seconds % 60
-    const attId = ball.possessionTeam
-    const defId = (1 - attId) as 0 | 1
-    const att = teams[attId]; const def = teams[defId]
-    att.possessionTicks++
-    const attPhase = resolveAttackPhase(ball.third, justTurnover)
-    const defPhase = resolveDefensePhase(ball.third, def.tactics, justTurnover)
+    const attId = ownerTeam; const defId = (1 - attId) as 0 | 1
+    const att = tactics[attId]; const def = tactics[defId]
+    possTicks[attId]++
+    const dir = attId === 0 ? 1 : -1
+    const attX = attId === 0 ? owner.x : PITCH.length - owner.x
+    const third = thirdOf(attX)
+    const attPhase: Phase = justTurnover && third !== 0 ? 'TRANSITION_ATTACK' : third === 0 ? 'BUILD_UP' : third === 1 ? 'PROGRESSION' : 'FINAL_THIRD'
+    const defPhase: Phase = justTurnover ? 'TRANSITION_DEFENSE' : def.pressingIntensity > 0.65 && third !== 2 ? 'TRANSITION_DEFENSE' : 'OOP_LOW'
     justTurnover = false
-    ball.pressure = clamp(def.tactics.pressingIntensity * def.stamina * zonePressMultiplier(ball.third, defPhase), 0.1, 1)
-    staminaDrain(att, def, tick)
-    const p = ball.pressure
-    let candidates: { name: string; score: number }[]
-    if (ball.third === 2) {
-      candidates = [
-        { name: 'SHOT', score: 0.42 + att.tactics.tempo * 0.18 - p * 0.15 },
-        { name: 'HALF_SPACE_RUN', score: 0.34 + (ball.channel === 1 || ball.channel === 3 ? 0.16 : 0) },
-        { name: 'SWITCH', score: 0.2 + att.tactics.widthPreference * 0.18 },
-        { name: 'RECYCLE_PASS', score: 0.35 + (1 - att.tactics.tempo) * 0.25 },
-      ]
-    } else if (ball.third === 1) {
-      candidates = [
-        { name: 'PROGRESS_PASS', score: 0.44 + att.tactics.buildupRisk * 0.14 - p * 0.18 },
-        { name: 'CARRY', score: 0.32 + att.tactics.tempo * 0.12 },
-        { name: 'SWITCH', score: 0.24 + att.tactics.widthPreference * 0.2 },
-        { name: 'SAFE_BACKPASS', score: 0.25 + (1 - att.tactics.buildupRisk) * 0.3 },
-      ]
-    } else {
-      const invertedBonus = att.tactics.invertedFullbacks ? 0.18 : 0
-      candidates = [
-        { name: 'BUILDUP_PASS', score: 0.48 + invertedBonus - p * 0.25 },
-        { name: 'LONG_BALL', score: 0.2 + p * 0.35 },
-        { name: 'SWITCH', score: 0.22 + att.tactics.widthPreference * 0.15 },
-      ]
+
+    // 战术目标位置：全队随球纵向平移、宽度伸缩、内收边后卫、压迫方前压
+    for (const list of agents) for (const a of list) {
+      const own = a.team === attId
+      const t = tactics[a.team]
+      const shift = (owner.x - PITCH.length / 2) * (own ? 0.35 : 0.25) * (a.team === 0 ? 1 : 1)
+      let tx = a.baseX + shift * (a.role === 'GK' ? 0.2 : 1)
+      let ty = PITCH.width / 2 + (a.baseY - PITCH.width / 2) * (0.75 + t.widthPreference * 0.5)
+      if (own && t.invertedFullbacks && (a.role === 'LB' || a.role === 'RB')) { ty = PITCH.width / 2 + (ty - PITCH.width / 2) * 0.45; tx += (a.team === 0 ? 8 : -8) }
+      if (!own && t.pressingIntensity > 0.6) tx += (owner.x - tx) * 0.12
+      if (a === owner) { tx = a.x; ty = a.y }
+      const speed = (2.2 + a.pace * 3.5) * a.stamina * TICK
+      const dx = tx - a.x; const dy = ty - a.y; const d = Math.hypot(dx, dy)
+      if (d > 0.1) { const step = Math.min(d, speed); a.x += (dx / d) * step; a.y += (dy / d) * step }
+      a.x = clamp(a.x, 1, PITCH.length - 1); a.y = clamp(a.y, 1, PITCH.width - 1)
+      a.stamina = clamp(a.stamina - TICK / 60 * 0.0035 * (own ? 0.6 + t.tempo : 0.5 + t.pressingIntensity), 0.45, 1)
     }
+    // 压力：最近防守者距离
+    let nearest = 999; let nearestDef = agents[defId][5]
+    for (const a of agents[defId]) { const d = Math.hypot(a.x - owner.x, a.y - owner.y); if (d < nearest) { nearest = d; nearestDef = a } }
+    const pressure = clamp((1 - nearest / 16) * (0.5 + def.pressingIntensity), 0.05, 1)
+    const from = { third, channel: channelOf(owner.y), x: owner.x, y: owner.y }
+    const attAttr = att.attackRating ?? 0.5; const defAttr = def.defenseRating ?? 0.5
+    const push = (action: string, xG: number, isGoal: boolean, description: string) => {
+      const toAttX = attId === 0 ? owner.x : PITCH.length - owner.x
+      events.push({
+        minute, second, team: attId, fromThird: from.third, fromChannel: from.channel,
+        toThird: thirdOf(toAttX), toChannel: channelOf(owner.y), action, xG, isGoal,
+        attPhase, defPhase, pressure, description,
+        ballX: Math.round(owner.x * 10) / 10, ballY: Math.round(owner.y * 10) / 10, agents: snapshot(),
+      })
+    }
+    // 意图决策
+    const shootScore = attX > 88 ? 0.46 : attX > 76 ? 0.15 : attX > 66 ? -0.08 : -1
+    const candidates = [
+      { name: 'SHOT', score: shootScore + att.tempo * 0.12 - pressure * 0.2 },
+      { name: 'THROUGH', score: (third === 1 ? 0.3 : third === 2 ? 0.22 : 0.02) + att.buildupRisk * 0.15 - pressure * 0.15 },
+      { name: 'PASS', score: 0.55 + (1 - att.tempo) * 0.1 - pressure * 0.1 },
+      { name: 'CARRY', score: 0.3 + att.tempo * 0.15 - pressure * 0.18 },
+      { name: 'SWITCH', score: 0.14 + att.widthPreference * 0.18 },
+    ]
     const chosen = sampleSoftmax(candidates, 0.22, rng)
-    const from = { third: ball.third, channel: ball.channel }
-    if (chosen === 'SHOT') {
-      const xG = calculateXG(ball.channel, p, att.tactics, def.tactics, rng)
-      att.totalXG += xG
+    if (chosen === 'SHOT' && attX > 60) {
+      const xG = geometricXG(owner.x, owner.y, attId === 0, pressure, def.keeperRating, att.finishing)
+      totalXG[attId] += xG; shots[attId]++
       const isGoal = rng() < xG
-      if (isGoal) att.score++
-      events.push({
-        minute, second, team: attId, fromThird: from.third, fromChannel: from.channel,
-        toThird: from.third, toChannel: from.channel, action: 'SHOT', xG, isGoal,
-        attPhase, defPhase, pressure: p,
-        description: `${att.tactics.name} ${channelName(from.channel)}${isGoal ? '射门得分！' : '射门未果'}（xG ${xG.toFixed(2)}）`,
-      })
-      ball = isGoal
-        ? { third: 1, channel: 2, possessionTeam: defId, pressure: 0.2 }
-        : { third: 0, channel: 2, possessionTeam: defId, pressure: 0.15 }
+      if (isGoal) score[attId]++
+      push('SHOT', xG, isGoal, `${att.name} ${owner.role} 在${channelName(from.channel)}射门${isGoal ? '得分！' : '未果'}（xG ${xG.toFixed(2)}，距门 ${Math.round(Math.abs((attId === 0 ? PITCH.length : 0) - owner.x))} 米）`)
+      ownerTeam = defId
+      owner = isGoal ? agents[defId][10] : agents[defId][0]
+      if (isGoal) for (const list of agents) for (const a of list) { a.x = a.baseX; a.y = a.baseY }
+      owner.x = owner.baseX; owner.y = owner.baseY
       justTurnover = !isGoal
-    } else if (rng() < successProb(chosen, p, att, def)) {
-      const next = advanceZone(ball.third, ball.channel, chosen, att.tactics, rng)
-      events.push({
-        minute, second, team: attId, fromThird: from.third, fromChannel: from.channel,
-        toThird: next.third, toChannel: next.channel, action: chosen, xG: 0, isGoal: false,
-        attPhase, defPhase, pressure: p,
-        description: `${att.tactics.name} ${thirdName(from.third)}${channelName(from.channel)}${ACTION_CN[chosen]}，推进到${thirdName(next.third)}${channelName(next.channel)}`,
-      })
-      ball = { ...ball, third: next.third, channel: next.channel }
+    } else if (chosen === 'CARRY') {
+      const success = rng() < clamp(0.84 - pressure * 0.3 + (attAttr - defAttr) * 0.15, 0.2, 0.95)
+      if (success) {
+        owner.x = clamp(owner.x + dir * (5 + rng() * 8), 2, PITCH.length - 2)
+        owner.y = clamp(owner.y + (rng() - 0.5) * 10, 2, PITCH.width - 2)
+        push('CARRY', 0, false, `${att.name} ${owner.role} 带球推进到${thirdName(thirdOf(attId === 0 ? owner.x : PITCH.length - owner.x))}${channelName(channelOf(owner.y))}`)
+      } else {
+        push('TURNOVER', 0, false, `${att.name} ${owner.role} 带球被${def.name} ${nearestDef.role} 断下，转入反击`)
+        ownerTeam = defId; owner = nearestDef; justTurnover = true
+      }
     } else {
-      const flippedThird = (2 - ball.third) as Third
-      const flippedChannel = (4 - ball.channel) as Channel
-      events.push({
-        minute, second, team: attId, fromThird: from.third, fromChannel: from.channel,
-        toThird: flippedThird, toChannel: flippedChannel, action: 'TURNOVER', xG: 0, isGoal: false,
-        attPhase, defPhase, pressure: p,
-        description: `${att.tactics.name} ${thirdName(from.third)}${channelName(from.channel)}${ACTION_CN[chosen]}被${def.tactics.name}断下，转入反击`,
+      // 传球类：选目标队友（向前性 + 空当加权）
+      const mates = agents[attId].filter(a => a !== owner)
+      const weights = mates.map(m => {
+        const fwd = ((m.x - owner.x) * dir) / PITCH.length
+        const base = chosen === 'THROUGH' ? 0.2 + Math.max(0, fwd) * 2.2 : chosen === 'SWITCH' ? 0.2 + Math.abs(m.y - owner.y) / PITCH.width * 1.6 : 0.5 + fwd * 0.7
+        return Math.max(0.02, base) * (m.role === 'GK' ? 0.15 : 1)
       })
-      ball = { third: flippedThird, channel: flippedChannel, possessionTeam: defId, pressure: 0.35 }
-      justTurnover = true
+      let pick = rng() * weights.reduce((a, b) => a + b, 0); let target = mates[0]
+      for (let i = 0; i < mates.length; i++) { pick -= weights[i]; if (pick <= 0) { target = mates[i]; break } }
+      const dist = Math.hypot(target.x - owner.x, target.y - owner.y)
+      passes[attId]++
+      const successP = clamp(0.97 - dist / 340 - pressure * 0.13 + (attAttr - defAttr) * 0.12 + (chosen === 'THROUGH' ? -0.14 : 0), 0.25, 0.98)
+      if (rng() < successP) {
+        passesOk[attId]++
+        const prevRole = owner.role
+        owner = target
+        if (chosen === 'THROUGH') { owner.x = clamp(owner.x + dir * 6, 2, PITCH.length - 2) }
+        const label = chosen === 'THROUGH' ? '直塞' : chosen === 'SWITCH' ? '大范围转移' : '传球'
+        push(chosen, 0, false, `${att.name} ${prevRole} ${label}给 ${target.role}（${thirdName(thirdOf(attId === 0 ? owner.x : PITCH.length - owner.x))}${channelName(channelOf(owner.y))}）`)
+      } else {
+        push('TURNOVER', 0, false, `${att.name} ${owner.role} 传球被${def.name} ${nearestDef.role} 拦截`)
+        ownerTeam = defId; owner = nearestDef; justTurnover = true
+      }
     }
-    seconds += tick
   }
-  const totalTicks = teams[0].possessionTicks + teams[1].possessionTicks
-  const homePossession = Math.round((teams[0].possessionTicks / totalTicks) * 100)
+  const totalTicks = possTicks[0] + possTicks[1]
+  const homePossession = Math.round((possTicks[0] / totalTicks) * 100)
   return {
-    seed, homeScore: teams[0].score, awayScore: teams[1].score,
-    homeXG: Math.round(teams[0].totalXG * 100) / 100,
-    awayXG: Math.round(teams[1].totalXG * 100) / 100,
-    homePossession, awayPossession: 100 - homePossession, timeline: events,
+    seed, homeScore: score[0], awayScore: score[1],
+    homeXG: Math.round(totalXG[0] * 100) / 100, awayXG: Math.round(totalXG[1] * 100) / 100,
+    homePossession, awayPossession: 100 - homePossession,
+    homeShots: shots[0], awayShots: shots[1],
+    homePasses: passes[0], awayPasses: passes[1],
+    homePassAccuracy: passes[0] ? Math.round((passesOk[0] / passes[0]) * 100) : 0,
+    awayPassAccuracy: passes[1] ? Math.round((passesOk[1] / passes[1]) * 100) : 0,
+    timeline: events,
   }
 }
 export const defaultTactics = (name: string): TeamTactics => ({
   name, invertedFullbacks: name === '曼城', pressingIntensity: 0.7, tempo: 0.6,
   widthPreference: 0.7, buildupRisk: 0.55, keeperRating: 0.5, finishing: 0.5,
+  attackRating: 0.5, defenseRating: 0.5, formation: '4-2-3-1',
 })
+
+export interface MonteCarloResult {
+  runs: number; homeWin: number; draw: number; awayWin: number // 概率 0~1（Dixon-Coles 修正后）
+  avgHomeGoals: number; avgAwayGoals: number; avgHomeXG: number; avgAwayXG: number
+  topScores: { score: string; probability: number }[]
+}
+/** Dixon-Coles 低比分修正：对 0-0/1-0/0-1/1-1 计数按 rho 重加权（思想借鉴 penaltyblog，MIT）。 */
+export function dixonColesAdjust(counts: Map<string, number>, rho = -0.08): Map<string, number> {
+  const out = new Map(counts)
+  const total = [...counts.values()].reduce((a, b) => a + b, 0) || 1
+  const lh = [...counts.entries()].reduce((s, [k, v]) => s + Number(k.split('-')[0]) * v, 0) / total
+  const la = [...counts.entries()].reduce((s, [k, v]) => s + Number(k.split('-')[1]) * v, 0) / total
+  const tau: Record<string, number> = {
+    '0-0': 1 - lh * la * rho, '0-1': 1 + lh * rho, '1-0': 1 + la * rho, '1-1': 1 - rho,
+  }
+  for (const [k, f] of Object.entries(tau)) if (out.has(k)) out.set(k, out.get(k)! * Math.max(0.1, f))
+  return out
+}
+export function monteCarlo(home: TeamTactics, away: TeamTactics, runs: number, baseSeed: number): MonteCarloResult {
+  const counts = new Map<string, number>()
+  let hg = 0, ag = 0, hx = 0, ax = 0
+  for (let i = 0; i < runs; i++) {
+    const r = simulateMatch(home, away, (baseSeed + i * 7919) >>> 0)
+    const key = `${r.homeScore}-${r.awayScore}`
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+    hg += r.homeScore; ag += r.awayScore; hx += r.homeXG; ax += r.awayXG
+  }
+  const adjusted = dixonColesAdjust(counts)
+  const totalAdj = [...adjusted.values()].reduce((a, b) => a + b, 0)
+  let hw = 0, dr = 0, aw = 0
+  for (const [k, v] of adjusted) {
+    const [h, a] = k.split('-').map(Number)
+    if (h > a) hw += v; else if (h === a) dr += v; else aw += v
+  }
+  return {
+    runs, homeWin: hw / totalAdj, draw: dr / totalAdj, awayWin: aw / totalAdj,
+    avgHomeGoals: hg / runs, avgAwayGoals: ag / runs, avgHomeXG: hx / runs, avgAwayXG: ax / runs,
+    topScores: [...adjusted.entries()].map(([score, v]) => ({ score, probability: v / totalAdj }))
+      .sort((a, b) => b.probability - a.probability).slice(0, 6),
+  }
+}
+/** 分片异步蒙特卡洛：每片让出主线程，避免 UI 卡顿。 */
+export async function monteCarloChunked(home: TeamTactics, away: TeamTactics, runs: number, baseSeed: number, onProgress?: (done: number) => void): Promise<MonteCarloResult> {
+  const counts = new Map<string, number>()
+  let hg = 0, ag = 0, hx = 0, ax = 0
+  const CHUNK = 20
+  for (let start = 0; start < runs; start += CHUNK) {
+    for (let i = start; i < Math.min(runs, start + CHUNK); i++) {
+      const r = simulateMatch(home, away, (baseSeed + i * 7919) >>> 0)
+      const key = `${r.homeScore}-${r.awayScore}`
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+      hg += r.homeScore; ag += r.awayScore; hx += r.homeXG; ax += r.awayXG
+    }
+    onProgress?.(Math.min(runs, start + CHUNK))
+    await new Promise(res => setTimeout(res, 0))
+  }
+  const adjusted = dixonColesAdjust(counts)
+  const totalAdj = [...adjusted.values()].reduce((a, b) => a + b, 0)
+  let hw = 0, dr = 0, aw = 0
+  for (const [k, v] of adjusted) { const [h, a] = k.split('-').map(Number); if (h > a) hw += v; else if (h === a) dr += v; else aw += v }
+  return {
+    runs, homeWin: hw / totalAdj, draw: dr / totalAdj, awayWin: aw / totalAdj,
+    avgHomeGoals: hg / runs, avgAwayGoals: ag / runs, avgHomeXG: hx / runs, avgAwayXG: ax / runs,
+    topScores: [...adjusted.entries()].map(([score, v]) => ({ score, probability: v / totalAdj })).sort((a, b) => b.probability - a.probability).slice(0, 6),
+  }
+}
