@@ -7,8 +7,18 @@ import { getJson } from '../api'
 import { playerName, type Page, type Player } from '../types'
 import { shapes, slots } from '../domain/tactics'
 import { useMatchContext } from '../stores/matchContext'
-import { attrsFromCa, buildHomeTactics, type PlayerAttrs, type SquadPlayer } from '../domain/matchContext'
+import { PRESET_TEMPLATES, SIX_PHASES, attrsFromCa, buildHomeTactics, effectiveParams, phasePosition,
+  type PhaseParams, type PlayerAttrs, type SixPhase, type SquadPlayer } from '../domain/matchContext'
 import { defaultTactics, simulateMatch, type MatchReport } from '../domain/simulation'
+import type { Drawing, PitchPos } from '../domain/matchContext'
+import profilesArchive from '../assets/profiles.json'
+// 复用赛前预测/球队管理同款卡通头像资源与球员卡档案（assets/players + profiles.json）
+const avatarFiles = import.meta.glob('../assets/players/*.{jpg,png,webp}', { eager: true, import: 'default' }) as Record<string, string>
+const cartoon = (name: string) => avatarFiles[`../assets/players/${name}.jpg`] || ''
+interface ArchiveCard { name: string; english: string; ovr: number; foot: string; stats: number[]; labels: string[]; features: string[]; style: string; personality: string; ca: number; value: number | null }
+const archiveCards = (profilesArchive as { players: ArchiveCard[] }).players
+const archiveOf = (p: SquadPlayer) => archiveCards.find(c =>
+  c.name === p.name || (p.nameEn && c.english.toLowerCase() === p.nameEn.toLowerCase()))
 
 const store = useMatchContext()
 const ctx = store.ctx
@@ -17,6 +27,7 @@ const note = ref('曼城名单加载中（ESPN 同步 · FM CA 属性）…')
 const selectedId = ref('')
 const pitchEl = ref<HTMLElement>()
 let dragId = ''
+let dragPhase = false
 
 const attrLabels: { key: keyof PlayerAttrs; label: string }[] = [
   { key: 'pace', label: '速度' }, { key: 'pass', label: '传球' }, { key: 'shoot', label: '射门' },
@@ -37,22 +48,77 @@ function applyFormation(code: string) {
     store.setPosition(p.id, { x: target[i].x, y: target[i].y })
   })
 }
-function onPointerDown(e: PointerEvent, id: string) {
-  dragId = id; selectedId.value = id
+function onPointerDown(e: PointerEvent, id: string, phase = false) {
+  downAt = { x: e.clientX, y: e.clientY }
+  if (tool.value !== 'drag') return
+  dragId = id; dragPhase = phase; selectedId.value = id
   ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
 }
 function onPointerMove(e: PointerEvent) {
   if (!dragId || !pitchEl.value) return
   const r = pitchEl.value.getBoundingClientRect()
-  store.setPosition(dragId, { x: ((e.clientX - r.left) / r.width) * 100, y: ((e.clientY - r.top) / r.height) * 100 })
+  const pos = { x: ((e.clientX - r.left) / r.width) * 100, y: ((e.clientY - r.top) / r.height) * 100 }
+  if (dragPhase) store.setPhasePosition(ctx.activePhase, dragId, pos)
+  else store.setPosition(dragId, pos)
 }
-function onPointerUp() { dragId = '' }
+function onPointerUp() { dragId = ''; dragPhase = false }
+// 六阶段战术（阶段2b）
+const paramSliders: { key: keyof PhaseParams; label: string }[] = [
+  { key: 'pressing', label: '压迫强度' }, { key: 'tempo', label: '比赛节奏' },
+  { key: 'width', label: '宽度' }, { key: 'lineHeight', label: '防线高度' },
+]
+const activeParams = computed(() => effectiveParams(ctx, ctx.activePhase))
+const phaseLabel = computed(() => SIX_PHASES.find(p => p.key === ctx.activePhase)?.label)
+const presetNote = ref('')
+function applyPreset(id: string, label: string) {
+  if (store.applyPreset(id)) presetNote.value = `已应用「${label}」：六阶段站位与参数已写入，可逐阶段拖拽微调，球员属性未改动`
+}
+function pickPhase(key: SixPhase) { store.setPhase(key) }
 function tapBench(benchId: string) {
-  if (selectedId.value && ctx.homeSquad.some(p => p.id === selectedId.value)) {
+  if (selectedId.value && ctx.homeSquad.some(p => p.id === selectedId.value) && selectedId.value !== benchId) {
     store.swapStarter(selectedId.value, benchId)
     selectedId.value = benchId
+  } else {
+    const p = ctx.homeBench.find(x => x.id === benchId)
+    if (p) homeCard.value = p
   }
 }
+// 曼城球员卡（同款档案数据，点芯片/替补打开）
+const homeCard = ref<SquadPlayer | null>(null)
+const homeArchive = computed(() => homeCard.value ? archiveOf(homeCard.value) : undefined)
+let downAt = { x: 0, y: 0 }
+function chipUp(p: SquadPlayer, e: PointerEvent) {
+  if (Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < 6) homeCard.value = p
+}
+// 画线工具：传球路线（实线箭头）/跑动路线（虚线箭头），存 MatchContext，可清除
+const tool = ref<'drag' | 'pass' | 'run'>('drag')
+const drawingScope = computed(() => step.value === 'tactics' ? ctx.activePhase : 'lineup')
+const scopeDrawings = computed(() => ctx.drawings.filter(d => d.scope === drawingScope.value))
+const draft = ref<PitchPos[]>([])
+function pitchPoint(e: PointerEvent): PitchPos | null {
+  if (!pitchEl.value) return null
+  const r = pitchEl.value.getBoundingClientRect()
+  return { x: Math.min(100, Math.max(0, ((e.clientX - r.left) / r.width) * 100)),
+           y: Math.min(100, Math.max(0, ((e.clientY - r.top) / r.height) * 100)) }
+}
+function pitchDown(e: PointerEvent) {
+  if (tool.value === 'drag') return
+  const pt = pitchPoint(e); if (pt) draft.value = [pt]
+}
+function pitchMove(e: PointerEvent) {
+  onPointerMove(e)
+  if (tool.value === 'drag' || !draft.value.length) return
+  const pt = pitchPoint(e)
+  if (pt && Math.hypot(pt.x - draft.value[draft.value.length - 1].x, pt.y - draft.value[draft.value.length - 1].y) > 1.5)
+    draft.value.push(pt)
+}
+function pitchUp() {
+  onPointerUp()
+  if (tool.value !== 'drag' && draft.value.length > 1)
+    store.addDrawing({ id: `draw-${Date.now()}`, kind: tool.value, scope: drawingScope.value, points: [...draft.value] } as Drawing)
+  draft.value = []
+}
+const polyPoints = (pts: PitchPos[]) => pts.map(p => `${p.x},${p.y}`).join(' ')
 
 // 换人计划编辑
 const subMinute = ref(60), subOut = ref(''), subIn = ref(''), subError = ref('')
@@ -102,7 +168,7 @@ onMounted(async () => {
     const toSquad = (p: Player): SquadPlayer => {
       const ca = profiles.ratings?.data?.[norm(p.name_en)]?.ca ?? null
       return { id: `city-${p.id}`, name: playerName(p), number: p.number, role: p.position,
-        position: p.position, photo: p.photo_url || '', ca, attrs: attrsFromCa(ca, p.position) }
+        position: p.position, nameEn: p.name_en, photo: cartoon(playerName(p)) || p.photo_url || '', ca, attrs: attrsFromCa(ca, p.position) }
     }
     const all = roster.map(toSquad).sort((a, b) => (b.ca ?? 0) - (a.ca ?? 0))
     // 按位置凑首发：1 GK + 4 DF + 4 MF + 2 FW，不足用其余高 CA 补
@@ -155,13 +221,34 @@ onMounted(async () => {
         </label>
       </div>
 
-      <div ref="pitchEl" class="pitch" @pointermove="onPointerMove" @pointerup="onPointerUp">
+            <div class="row draw-tools" role="toolbar" aria-label="画线工具">
+        <button class="toggle" :class="{ on: tool === 'drag' }" @click="tool = 'drag'">拖拽站位</button>
+        <button class="toggle" :class="{ on: tool === 'pass' }" @click="tool = 'pass'">传球路线</button>
+        <button class="toggle" :class="{ on: tool === 'run' }" @click="tool = 'run'">跑动路线</button>
+        <button class="toggle" @click="store.clearDrawings(drawingScope)">清除路线</button>
+        <small v-if="tool !== 'drag'" class="note">在球场上按住拖动画{{ tool === 'pass' ? '传球' : '跑动' }}路线</small>
+      </div>
+      <div ref="pitchEl" class="pitch" @pointerdown="pitchDown" @pointermove="pitchMove" @pointerup="pitchUp">
+        <svg class="draw-layer" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <marker id="arrow-pass" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#7dd3fc" /></marker>
+            <marker id="arrow-run" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#facc15" /></marker>
+          </defs>
+          <polyline v-for="d in scopeDrawings" :key="d.id" :points="polyPoints(d.points)" fill="none"
+            :stroke="d.kind === 'pass' ? '#7dd3fc' : '#facc15'" stroke-width="0.9" stroke-linecap="round"
+            :stroke-dasharray="d.kind === 'run' ? '2.2 1.6' : undefined"
+            :marker-end="`url(#arrow-${d.kind})`" vector-effect="non-scaling-stroke" />
+          <polyline v-if="draft.length > 1" :points="polyPoints(draft)" fill="none"
+            :stroke="tool === 'pass' ? '#7dd3fc' : '#facc15'" stroke-width="0.9" stroke-linecap="round"
+            :stroke-dasharray="tool === 'run' ? '2.2 1.6' : undefined" vector-effect="non-scaling-stroke" />
+        </svg>
+
         <div class="line mid"></div><div class="circle"></div>
         <div class="box top"></div><div class="box bottom"></div>
         <button v-for="(p, i) in ctx.homeSquad" :key="p.id" class="chip"
           :class="{ sel: selectedId === p.id }"
           :style="{ left: posOf(p, i).x + '%', top: posOf(p, i).y + '%' }"
-          @pointerdown="onPointerDown($event, p.id)">
+          @pointerdown="onPointerDown($event, p.id)" @pointerup="chipUp(p, $event)">
           <span class="avatar">
             <img v-if="p.photo" :src="p.photo" :alt="p.name" />
             <span v-else>{{ initials(p.name) }}</span>
@@ -180,6 +267,20 @@ onMounted(async () => {
         </button>
         <p v-if="!ctx.homeBench.length" class="note">替补名单加载中…</p>
       </div>
+
+      <article v-if="homeCard" class="opp-card home-card">
+        <span class="avatar lg"><img v-if="homeCard.photo" :src="homeCard.photo" :alt="homeCard.name" /><span v-else>{{ initials(homeCard.name) }}</span></span>
+        <div>
+          <strong>{{ homeCard.number ?? '—' }}号 {{ homeCard.name }}<template v-if="homeArchive"> · OVR {{ homeArchive.ovr }}</template></strong>
+          <div class="note">曼城 · {{ homeCard.role }} · FM CA {{ homeCard.ca ?? homeArchive?.ca ?? '未匹配（中性值）' }}<template v-if="homeArchive"> · {{ homeArchive.foot }}脚 · {{ homeArchive.style }}</template></div>
+          <div class="attr-grid"><span v-for="a in attrLabels" :key="a.key">{{ a.label }} <b>{{ homeCard.attrs[a.key] }}</b></span></div>
+          <div v-if="homeArchive?.features?.length" class="note">{{ homeArchive.features.join(' · ') }}</div>
+          <div v-if="homeArchive?.stats?.length" class="attr-grid">
+            <span v-for="(v, i) in homeArchive.stats" :key="i">{{ homeArchive.labels[i] }} <b>{{ v }}</b></span>
+          </div>
+        </div>
+        <button @click="homeCard = null">关闭</button>
+      </article>
 
       <h2>换人计划</h2>
       <div class="row">
@@ -221,8 +322,75 @@ onMounted(async () => {
     </section>
 
     <section v-else-if="step === 'tactics'">
-      <p class="note">六阶段战术设计（每阶段独立站位+预设模板）为阶段 2b，本步先用现有六阶段倾向，数据已与布阵同源。</p>
-      <RouterLink class="primary link" to="/lab">打开六阶段战术</RouterLink>
+      <p class="note">六阶段分别设计站位与参数，模拟时引擎按当前阶段取站位作球员目标位置。切换阶段不会覆盖球员自定义属性。</p>
+      <h2>预设战术模板</h2>
+      <div class="presets">
+        <button v-for="t in PRESET_TEMPLATES" :key="t.id" class="preset-card"
+          :class="{ on: ctx.appliedPreset === t.id }" @click="applyPreset(t.id, t.label)">
+          <strong>{{ t.label }}</strong><small>{{ t.desc }}</small>
+        </button>
+      </div>
+      <p v-if="presetNote" class="note">{{ presetNote }}</p>
+
+      <nav class="phases" aria-label="六阶段">
+        <button v-for="ph in SIX_PHASES" :key="ph.key" :class="{ on: ctx.activePhase === ph.key }"
+          @click="pickPhase(ph.key)">{{ ph.label }}</button>
+      </nav>
+
+            <div class="row draw-tools" role="toolbar" aria-label="画线工具">
+        <button class="toggle" :class="{ on: tool === 'drag' }" @click="tool = 'drag'">拖拽站位</button>
+        <button class="toggle" :class="{ on: tool === 'pass' }" @click="tool = 'pass'">传球路线</button>
+        <button class="toggle" :class="{ on: tool === 'run' }" @click="tool = 'run'">跑动路线</button>
+        <button class="toggle" @click="store.clearDrawings(drawingScope)">清除路线</button>
+        <small v-if="tool !== 'drag'" class="note">在球场上按住拖动画{{ tool === 'pass' ? '传球' : '跑动' }}路线</small>
+      </div>
+      <div ref="pitchEl" class="pitch" @pointerdown="pitchDown" @pointermove="pitchMove" @pointerup="pitchUp">
+        <svg class="draw-layer" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <marker id="arrow-pass" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#7dd3fc" /></marker>
+            <marker id="arrow-run" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#facc15" /></marker>
+          </defs>
+          <polyline v-for="d in scopeDrawings" :key="d.id" :points="polyPoints(d.points)" fill="none"
+            :stroke="d.kind === 'pass' ? '#7dd3fc' : '#facc15'" stroke-width="0.9" stroke-linecap="round"
+            :stroke-dasharray="d.kind === 'run' ? '2.2 1.6' : undefined"
+            :marker-end="`url(#arrow-${d.kind})`" vector-effect="non-scaling-stroke" />
+          <polyline v-if="draft.length > 1" :points="polyPoints(draft)" fill="none"
+            :stroke="tool === 'pass' ? '#7dd3fc' : '#facc15'" stroke-width="0.9" stroke-linecap="round"
+            :stroke-dasharray="tool === 'run' ? '2.2 1.6' : undefined" vector-effect="non-scaling-stroke" />
+        </svg>
+
+        <div class="line mid"></div><div class="circle"></div>
+        <div class="box top"></div><div class="box bottom"></div>
+        <span class="phase-tag">{{ phaseLabel }}站位 · 拖拽调整</span>
+        <button v-for="(p, i) in ctx.homeSquad" :key="p.id" class="chip"
+          :class="{ sel: selectedId === p.id }"
+          :style="{ left: phasePosition(ctx, ctx.activePhase, p, i).x + '%', top: phasePosition(ctx, ctx.activePhase, p, i).y + '%' }"
+          @pointerdown="onPointerDown($event, p.id, true)" @pointerup="chipUp(p, $event)">
+          <span class="avatar">
+            <img v-if="p.photo" :src="p.photo" :alt="p.name" />
+            <span v-else>{{ initials(p.name) }}</span>
+            <b class="num">{{ p.number ?? '—' }}</b>
+          </span>
+          <span class="pname">{{ p.name }}</span>
+          <span class="prole">{{ p.role }}</span>
+        </button>
+      </div>
+
+      <div class="row">
+        <span>参数范围</span>
+        <button class="toggle" :class="{ on: ctx.paramMode === 'phase' }" @click="store.setParamMode('phase')">按阶段</button>
+        <button class="toggle" :class="{ on: ctx.paramMode === 'global' }" @click="store.setParamMode('global')">全局共用</button>
+        <button class="toggle" @click="store.resetPhase(ctx.activePhase)">重置本阶段</button>
+      </div>
+      <div class="sliders">
+        <label v-for="sl in paramSliders" :key="sl.key">
+          <span>{{ sl.label }} <b>{{ Math.round(activeParams[sl.key] * 100) }}</b></span>
+          <input type="range" min="0" max="100" :value="Math.round(activeParams[sl.key] * 100)"
+            @input="store.setPhaseParam(ctx.activePhase, sl.key, Number(($event.target as HTMLInputElement).value) / 100)" />
+        </label>
+      </div>
+      <p class="note">{{ ctx.paramMode === 'global' ? '全局模式：四项参数六阶段共用。' : `按阶段模式：只改「${phaseLabel}」的参数，其余阶段不受影响。` }}</p>
+      <RouterLink class="link" to="/lab">旧版六阶段战术（保留）</RouterLink>
       <button class="primary next" @click="step = 'simulate'">下一步：模拟 →</button>
     </section>
 
@@ -282,6 +450,26 @@ onMounted(async () => {
 .subs { padding-left: 18px; } .subs li { margin: 6px 0; }
 .opp-card { display: flex; gap: 14px; align-items: flex-start; background: #6cabdd22; border: 1px solid #6cabdd55; border-radius: 12px; padding: 14px; }
 .attr-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 14px; margin: 8px 0; }
+.presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.preset-card { text-align: left; background: linear-gradient(145deg, #6cabdd26, #6cabdd0d); border: 1px solid #6cabdd55;
+  border-radius: 14px; color: inherit; padding: 12px; cursor: pointer; display: flex; flex-direction: column; gap: 4px; }
+.preset-card.on { border-color: #6cabdd; background: #6cabdd; color: #04121f; }
+.preset-card small { opacity: .8; }
+.phases { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 4px; }
+.phases button { flex: 1 1 30%; padding: 10px 4px; border-radius: 999px; border: 1px solid #6cabdd55;
+  background: #6cabdd14; color: inherit; font-weight: 700; cursor: pointer; }
+.phases button.on { background: #6cabdd; color: #04121f; }
+.phase-tag { position: absolute; left: 10px; top: 8px; background: #04121fcc; color: #6cabdd;
+  border: 1px solid #6cabdd88; border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 700; }
+.toggle { padding: 8px 14px; border-radius: 999px; border: 1px solid #6cabdd55; background: #6cabdd14; color: inherit; cursor: pointer; }
+.toggle.on { background: #6cabdd; color: #04121f; font-weight: 700; }
+.sliders { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 20px; margin: 8px 0; }
+.sliders label { display: flex; flex-direction: column; gap: 4px; }
+.sliders input[type=range] { accent-color: #6cabdd; width: 100%; }
+.draw-layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
+.chip { z-index: 2; }
+.draw-tools .toggle.on { background: #6cabdd; color: #04121f; font-weight: 700; }
+.home-card { margin: 10px 0; }
 .events { max-height: 240px; overflow: auto; padding-left: 22px; }
 @media (min-width: 760px) { .pitch { aspect-ratio: 68 / 105; } }
 </style>

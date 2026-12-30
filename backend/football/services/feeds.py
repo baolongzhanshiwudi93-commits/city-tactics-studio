@@ -207,8 +207,9 @@ def refresh(*, retry_only=False):
     messages = []
     failures = []
 
-    def update(key, read, age, match=None):
-        if FeedSnapshot.objects.filter(pk=key, checked_at__gt=now-age).exists():
+    def update(key, read, age, match=None, stale_if=None):
+        snap = FeedSnapshot.objects.filter(pk=key, checked_at__gt=now-age).first()
+        if snap is not None and not (stale_if and stale_if(snap.data)):
             return
         try:
             value = read()
@@ -230,7 +231,9 @@ def refresh(*, retry_only=False):
                    timedelta(hours=3 if retry_only else 2), match)
     update("ratings", ratings, timedelta(days=7))
     from .opponents import collect as collect_opponents
-    update("opponents", collect_opponents, timedelta(days=7))
+    # CA 功能上线前的旧快照无 ca_coverage：即使在周更窗口内也强制补抓，避免整周无 CA
+    update("opponents", collect_opponents, timedelta(days=7),
+           stale_if=lambda data: not (isinstance(data, dict) and data.get("ca_coverage")))
     from .media import refresh_media
     media_messages = refresh_media(now)
     messages.extend(media_messages)

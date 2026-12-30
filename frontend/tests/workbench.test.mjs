@@ -45,3 +45,59 @@ test('阵型站位竖版：11 点、门将 y 最大、坐标在界内', () => {
     assert.equal(Math.max(...pts.map(p => p.y)), pts[0].y, shape)
   }
 })
+
+import { PRESET_TEMPLATES, SIX_PHASES, applyPresetToContext, effectiveParams, enginePhaseTactics, phasePosition } from '../src/domain/matchContext.ts'
+
+test('预设模板：六阶段站位+参数写入，不覆盖球员属性', () => {
+  const ctx = defaultContext()
+  ctx.homeSquad[10].attrs.shoot = 19
+  const attrsBefore = JSON.stringify(ctx.homeSquad.map(p => p.attrs))
+  assert.equal(PRESET_TEMPLATES.length, 4)
+  assert.ok(applyPresetToContext(ctx, 'press'))
+  assert.equal(ctx.appliedPreset, 'press')
+  for (const { key } of SIX_PHASES) {
+    assert.equal(Object.keys(ctx.sixPhaseTactics[key].positions).length, 11, key)
+    assert.ok(ctx.sixPhaseTactics[key].params.pressing >= 0 && ctx.sixPhaseTactics[key].params.pressing <= 1)
+  }
+  assert.ok(ctx.sixPhaseTactics.TRANSITION_DEFENSE.params.pressing > ctx.sixPhaseTactics.OOP_LOW.params.pressing)
+  assert.equal(JSON.stringify(ctx.homeSquad.map(p => p.attrs)), attrsBefore)
+  assert.equal(applyPresetToContext(ctx, 'nope'), false)
+})
+test('阶段站位：默认形变防守回收/进攻压上，自定义优先', () => {
+  const ctx = defaultContext()
+  const st = ctx.homeSquad[10]
+  const def = phasePosition(ctx, 'OOP_LOW', st, 10)
+  const att = phasePosition(ctx, 'FINAL_THIRD', st, 10)
+  assert.ok(def.y > att.y, '防守站位更靠自家球门')
+  ctx.sixPhaseTactics.OOP_LOW.positions[st.id] = { x: 20, y: 30 }
+  assert.deepEqual(phasePosition(ctx, 'OOP_LOW', st, 10), { x: 20, y: 30 })
+})
+test('引擎阶段输入：坐标转换与全局参数共用', () => {
+  const ctx = defaultContext()
+  ctx.sixPhaseTactics.FINAL_THIRD.positions[ctx.homeSquad[10].id] = { x: 50, y: 10 }
+  const phases = enginePhaseTactics(ctx, defaultTactics('曼城'))
+  assert.equal(Object.keys(phases).length, 6)
+  assert.ok(Math.abs(phases.FINAL_THIRD.positions[10].x - 94.5) < 0.01)
+  assert.ok(Math.abs(phases.FINAL_THIRD.positions[10].y - 34) < 0.01)
+  ctx.paramMode = 'global'
+  ctx.globalParams.pressing = 0.33
+  for (const { key } of SIX_PHASES) assert.equal(effectiveParams(ctx, key).pressing, 0.33)
+})
+test('引擎接入六阶段站位：设计站位改变走位且确定性', () => {
+  const ctx = defaultContext()
+  applyPresetToContext(ctx, 'lowblock')
+  const home = buildHomeTactics(ctx, defaultTactics('曼城'))
+  assert.ok(home.phaseTactics.OOP_LOW.positions.length === 11)
+  const r1 = simulateMatch(home, defaultTactics('对手'), 99)
+  const r2 = simulateMatch(buildHomeTactics(ctx, defaultTactics('曼城')), defaultTactics('对手'), 99)
+  assert.deepEqual(r1, r2)
+  // 低位防反：防守阶段主队平均站位明显回收（x 更小）vs 高位压迫
+  const ctx2 = defaultContext(); applyPresetToContext(ctx2, 'press')
+  const avgHomeX = r => {
+    const evs = r.timeline.filter(e => e.defPhase === 'OOP_LOW')
+    const xs = evs.flatMap(e => e.agents.filter(a => a.team === 0).map(a => a.x))
+    return xs.reduce((a, b) => a + b, 0) / xs.length
+  }
+  const rPress = simulateMatch(buildHomeTactics(ctx2, defaultTactics('曼城')), defaultTactics('对手'), 99)
+  assert.ok(avgHomeX(r1) < avgHomeX(rPress), `low ${avgHomeX(r1)} press ${avgHomeX(rPress)}`)
+})
