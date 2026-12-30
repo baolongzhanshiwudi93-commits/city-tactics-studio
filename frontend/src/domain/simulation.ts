@@ -127,12 +127,17 @@ function makeAgents(team: 0 | 1, tactics: TeamTactics, rng: () => number): Agent
 const thirdOf = (attX: number): Third => (attX < 35 ? 0 : attX < 70 ? 1 : 2)
 const channelOf = (y: number): Channel => clamp(Math.floor(y / (PITCH.width / 5)), 0, 4) as Channel
 
-export function simulateMatch(home: TeamTactics, away: TeamTactics, seed: number): MatchReport {
+/** 分支模拟起点：暂停改参数后从当前分钟续跑，继承比分/xG/射门。 */
+export interface SimResume { fromMinute: number; score: [number, number]; xg: [number, number]; shots: [number, number] }
+export function simulateMatch(home: TeamTactics, away: TeamTactics, seed: number, resume?: SimResume): MatchReport {
   const rng = mulberry32(seed)
   const tactics = [{ ...home }, { ...away }] // 换人会改评分，不污染调用方
-  const pendingSubs = tactics.map(t => [...(t.substitutions ?? [])].sort((a, b) => a.minute - b.minute))
+  const fromMinute = Math.min(90, Math.max(1, resume?.fromMinute ?? 1))
+  const pendingSubs = tactics.map(t => [...(t.substitutions ?? [])].filter(s => s.minute >= fromMinute).sort((a, b) => a.minute - b.minute))
   const agents: Agent[][] = [makeAgents(0, home, rng), makeAgents(1, away, rng)]
-  const score = [0, 0]; const totalXG = [0, 0]; const shots = [0, 0]
+  const score = resume ? [...resume.score] : [0, 0]
+  const totalXG = resume ? [...resume.xg] : [0, 0]
+  const shots = resume ? [...resume.shots] : [0, 0]
   const passes = [0, 0]; const passesOk = [0, 0]; const possTicks = [0, 0]
   const events: MatchEvent[] = []
   let ownerTeam: 0 | 1 = 0
@@ -141,7 +146,7 @@ export function simulateMatch(home: TeamTactics, away: TeamTactics, seed: number
   const TICK = 3 // 秒
   const snapshot = (): AgentSnapshot[] => agents.flatMap(list => list.map(a => ({ team: a.team, role: a.role, x: Math.round(a.x * 10) / 10, y: Math.round(a.y * 10) / 10, stamina: Math.round(a.stamina * 100) / 100 })))
 
-  for (let seconds = 0; seconds < 90 * 60; seconds += TICK) {
+  for (let seconds = (fromMinute - 1) * 60; seconds < 90 * 60; seconds += TICK) {
     const minute = Math.floor(seconds / 60) + 1
     const second = seconds % 60
     // 换人计划：到分钟自动换人，刷新该位置体能并按属性差调整球队评分
@@ -381,3 +386,17 @@ export function replayTimeline(report: MatchReport): MatchEvent[] {
   })
   return report.timeline.filter((_, i) => keep.has(i))
 }
+
+/** 回放实时状态：截至 cursor（含）的比分与累计 xG，供记分牌实时跳动。 */
+export function liveState(events: MatchEvent[], cursor: number) {
+  const upto = events.slice(0, Math.max(0, cursor) + 1)
+  const score: [number, number] = [0, 0]; const xg: [number, number] = [0, 0]
+  for (const e of upto) { if (e.isGoal) score[e.team]++; if (e.action === 'SHOT') xg[e.team] += e.xG }
+  return { score, xg: [Math.round(xg[0] * 100) / 100, Math.round(xg[1] * 100) / 100] as [number, number] }
+}
+/** 进球回放球路轨迹：进球前若干镜头的球坐标（米），与站内进球回放同款轨迹线。 */
+export function ballTrail(events: MatchEvent[], cursor: number, span = 8): { x: number; y: number }[] {
+  return events.slice(Math.max(0, cursor - span), cursor + 1).map(e => ({ x: e.ballX, y: e.ballY }))
+}
+/** 米坐标 → 竖版球场百分比：主队向上攻（x 越大越靠上），y 横向。 */
+export const verticalPos = (x: number, y: number) => ({ left: (y / PITCH.width) * 100, top: (1 - x / PITCH.length) * 100 })
