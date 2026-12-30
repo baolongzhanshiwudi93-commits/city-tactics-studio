@@ -18,6 +18,17 @@ export const clampAttr = (v: number) => Math.min(20, Math.max(1, Math.round(v)))
 /** FM CA 0-200 → 1-20 属性；无数据返回 null（调用方保留默认并标注）。 */
 export const caToAttr = (ca: number | null | undefined): number | null =>
   ca != null && Number.isFinite(ca) && ca > 0 ? clampAttr(ca / 10) : null
+/** FM CA + 位置 → 6 维属性（与我方同款映射，位置做小幅倾向修正）；无 CA 返回中性 12 并由调用方标注。 */
+export function attrsFromCa(ca: number | null | undefined, position = ''): PlayerAttrs {
+  const base = caToAttr(ca) ?? 12
+  const pos = position.toUpperCase()
+  const adj = pos.startsWith('GK') ? { pace: -3, shoot: -6, defend: 2 }
+    : pos.startsWith('DF') || pos === 'CB' ? { shoot: -3, defend: 2 }
+    : pos.startsWith('FW') || pos === 'ST' ? { shoot: 2, defend: -3 }
+    : pos.startsWith('MF') ? { pass: 1 } : {}
+  const v = (k: keyof PlayerAttrs) => clampAttr(base + ((adj as Partial<PlayerAttrs>)[k] ?? 0))
+  return { pace: v('pace'), pass: v('pass'), shoot: v('shoot'), defend: v('defend'), stamina: v('stamina'), form: v('form') }
+}
 
 const ROLES = ['GK', 'LB', 'CB', 'CB', 'RB', 'DM', 'DM', 'LW', 'AM', 'RW', 'ST']
 export function defaultHomeSquad(attr = 12): SquadPlayer[] {

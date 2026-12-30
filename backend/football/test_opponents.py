@@ -39,3 +39,22 @@ class OpponentsTests(TestCase):
         self.assertEqual(opponents.opponents_for()["teams"], [])
         FeedSnapshot.objects.create(pk="opponents", data={"source": "ESPN", "teams": [{"id": "359"}]})
         self.assertEqual(len(opponents.opponents_for()["teams"]), 1)
+
+class FmCaTests(TestCase):
+    def test_parse_and_attach_ca(self):
+        html = '<script id="club-roster-json">{"p":[{"n":"Bukayo Saka","ca":180},{"n":"Bad","ca":0}]}</script>'
+        ca = opponents.parse_fm_ca(html)
+        players = [{"name_en": "Bukayo Saka"}, {"name_en": "Unknown Kid"}]
+        self.assertEqual(opponents.attach_ca(players, ca), 1)
+        self.assertEqual(players[0]["ca"], 180)
+        self.assertIsNone(players[1]["ca"])
+
+    def test_collect_attaches_ca_and_coverage(self):
+        html = '<script id="club-roster-json">{"p":[{"n":"Bukayo Saka","ca":180},{"n":"David Raya","ca":170}]}</script>'
+        result = opponents.collect(get=lambda path: TEAMS if path.startswith("eng.1/teams?") else ROSTER,
+                                   fm_fetch=lambda url: html)
+        arsenal = [t for t in result["teams"] if t["name_en"] == "Arsenal"][0]
+        saka = [p for p in arsenal["players"] if p["name_en"] == "Bukayo Saka"][0]
+        self.assertEqual(saka["ca"], 180)
+        self.assertIn("ca_coverage", result)
+        self.assertGreater(result["ca_coverage"]["matched"], 0)

@@ -4,7 +4,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { getJson } from '../api'
 import { useMatchContext } from '../stores/matchContext'
-import { SIX_PHASES, buildHomeTactics, debugSnapshot, type PlayerAttrs } from '../domain/matchContext'
+import { SIX_PHASES, attrsFromCa, buildHomeTactics, debugSnapshot, type PlayerAttrs } from '../domain/matchContext'
 const mcStore = useMatchContext()
 const ctx = mcStore.ctx
 const editPlayerId = ref(ctx.homeSquad[10].id)
@@ -28,16 +28,30 @@ const mcRuns = ref(200)
 const mcProgress = ref(0)
 const mcRunning = ref(false)
 const fmNote = ref('球员属性：中性值（未取到 FM 数据）')
-interface OppPlayer { id: string; name_en: string; number: number | null; position: string; position_name: string }
-interface OppTeam { id: string; name_en: string; short: string; abbr: string; players: OppPlayer[] }
+interface OppPlayer { id: string; name_en: string; number: number | null; position: string; position_name: string; ca?: number | null }
+interface OppTeam { id: string; name_en: string; short: string; abbr: string; players: OppPlayer[]; ca_matched?: number; ca_total?: number }
 const oppTeams = ref<OppTeam[]>([])
 const oppId = ref('')
 const oppNote = ref('对手阵容加载中（ESPN 英超现役名单）…')
 const ZH: Record<string,string> = { Arsenal:'阿森纳', Chelsea:'切尔西', Liverpool:'利物浦', 'Manchester United':'曼联', Tottenham:'热刺', 'Tottenham Hotspur':'热刺', Newcastle:'纽卡斯尔', 'Newcastle United':'纽卡斯尔', 'Aston Villa':'阿斯顿维拉', Everton:'埃弗顿', 'West Ham':'西汉姆联', 'West Ham United':'西汉姆联', Brighton:'布莱顿', 'Brighton & Hove Albion':'布莱顿', 'Wolverhampton Wanderers':'狼队', 'Nottingham Forest':'诺丁汉森林', Fulham:'富勒姆', 'Crystal Palace':'水晶宫', Brentford:'布伦特福德', Bournemouth:'伯恩茅斯', Leeds:'利兹联', 'Leeds United':'利兹联', Sunderland:'桑德兰', Burnley:'伯恩利' }
 const oppTeam = computed(() => oppTeams.value.find(t => t.id === oppId.value) ?? null)
+const oppCard = ref<OppPlayer | null>(null)
+const oppCardAttrs = computed(() => oppCard.value ? attrsFromCa(oppCard.value.ca, oppCard.value.position) : null)
+const initials = (name: string) => name.split(' ').map(w => w[0]).slice(0, 2).join('').toUpperCase()
+const caRating = (cas: number[]) => cas.length ? Math.min(1, Math.max(0, (cas.reduce((a, b) => a + b, 0) / cas.length - 100) / 80)) : 0.5
 function pickOpponent() {
   const t = oppTeam.value
-  if (t) { away.name = ZH[t.name_en] ?? t.name_en; ctx.awayTeamId = t.id; ctx.awayName = away.name }
+  if (!t) return
+  away.name = ZH[t.name_en] ?? t.name_en; ctx.awayTeamId = t.id; ctx.awayName = away.name
+  // 对手属性与曼城同源：FM CA 映射；无 CA 球员不计入，中性值 0.5 标注
+  const cas = t.players.map(pl => pl.ca).filter((c): c is number => !!c).sort((a, b) => b - a)
+  const gk = t.players.filter(pl => pl.position === 'GK' && pl.ca).map(pl => pl.ca as number)
+  const fw = t.players.filter(pl => pl.position === 'FW' && pl.ca).map(pl => pl.ca as number)
+  away.attackRating = caRating(cas.slice(0, 18)); away.defenseRating = caRating(cas.slice(0, 18))
+  away.keeperRating = caRating(gk.slice(0, 1)); away.finishing = caRating(fw.slice(0, 5))
+  oppNote.value = cas.length
+    ? `对手为英超现役真实球员（ESPN 名单），属性来源 FM CA（已匹配 ${t.ca_matched ?? cas.length}/${t.ca_total ?? t.players.length} 人，未匹配者中性值）；云端每周自动更新`
+    : '对手为英超现役真实球员（ESPN 名单）；FM CA 尚未同步，属性暂中性值，云端每周自动更新'
 }
 onMounted(async () => {
   try {
@@ -45,7 +59,7 @@ onMounted(async () => {
     const cas = Object.values(profiles.ratings?.data ?? {}).map(v => v.ca).filter(v => v > 0).sort((a, b) => b - a).slice(0, 18)
     if (cas.length) {
       mcStore.applyFmDefaults(cas)
-      fmNote.value = `曼城球员属性默认由 FM CA 映射（1-20），可在下方修改，改后立即生效且自动保存；对手属性暂中性值`
+      fmNote.value = `我方与对手球员属性来源均为 FM CA 映射（1-20），曼城可在下方修改，改后立即生效且自动保存`
     }
   } catch { /* 保持中性值并已标注 */ }
   try {
@@ -53,7 +67,7 @@ onMounted(async () => {
     oppTeams.value = data.teams ?? []
     if (oppTeams.value.length) {
       oppId.value = oppTeams.value[0].id; pickOpponent()
-      oppNote.value = `对手为英超现役真实球员（ESPN 名单${data.checked_at ? '，同步于 ' + new Date(data.checked_at).toLocaleDateString('zh-CN') : ''}）；属性暂用中性值，可调滑杆`
+      /* pickOpponent 已设置含 FM CA 覆盖率的说明 */
     } else oppNote.value = data.note ?? '对手阵容尚未同步，暂用模板对手'
   } catch { oppNote.value = '对手阵容接口暂不可用，暂用模板对手' }
 })
@@ -128,13 +142,27 @@ onBeforeUnmount(stop)
       </label>
       <span class="note">{{ oppNote }}</span>
       <details v-if="oppTeam" class="roster">
-        <summary>{{ away.name }}现役名单（{{ oppTeam.players.length }} 人，ESPN）</summary>
+        <summary>{{ away.name }}现役名单（{{ oppTeam.players.length }} 人，ESPN 名单 · FM CA）</summary>
         <ul>
           <li v-for="pl in oppTeam.players" :key="pl.id || pl.name_en">
-            <span class="num">{{ pl.number ?? '—' }}</span> {{ pl.name_en }} <span class="pos">{{ pl.position }}</span>
+            <button class="roster-btn" @click="oppCard = pl">
+              <span class="num">{{ pl.number ?? '—' }}</span> {{ pl.name_en }} <span class="pos">{{ pl.position }}</span> <span class="pos">{{ pl.ca ? 'CA ' + pl.ca : 'CA —' }}</span>
+            </button>
           </li>
         </ul>
       </details>
+      <article v-if="oppCard && oppCardAttrs" class="opp-card">
+        <div class="opp-avatar">{{ initials(oppCard.name_en) }}</div>
+        <div>
+          <strong>{{ oppCard.number ?? '—' }}号 {{ oppCard.name_en }}</strong>
+          <div class="note">{{ away.name }} · {{ oppCard.position_name || oppCard.position }} · FM CA {{ oppCard.ca ?? '未匹配（中性值）' }}</div>
+          <div class="attr-grid">
+            <span v-for="a in attrLabels" :key="a.key">{{ a.label }} <b>{{ oppCardAttrs[a.key] }}</b></span>
+          </div>
+          <div class="note">属性来源 FM CA 映射（与我方同款）</div>
+        </div>
+        <button @click="oppCard = null">关闭</button>
+      </article>
     </section>
     <section class="ctx-panel">
       <div class="phase-row">
@@ -251,4 +279,11 @@ button.on { outline: 2px solid #6cabdd; }
 .mc-bar { display: flex; height: 14px; border-radius: 7px; overflow: hidden; }
 .mc-bar .hw { background: #6cabdd; } .mc-bar .dr { background: #94a3b8; } .mc-bar .aw { background: #f87171; }
 .score-chip { margin-right: 8px; padding: 2px 8px; border: 1px solid var(--border, #334); border-radius: 999px; }
+</style>
+
+<style scoped>
+.roster-btn { background: none; border: none; color: inherit; cursor: pointer; padding: 2px 0; text-align: left; }
+.opp-card { display: flex; gap: 14px; align-items: flex-start; background: #6cabdd22; border: 1px solid #6cabdd55; border-radius: 12px; padding: 14px; margin-top: 10px; }
+.opp-avatar { width: 56px; height: 56px; border-radius: 50%; background: #6cabdd; color: #04121f; display: grid; place-items: center; font-weight: 800; font-size: 20px; flex: none; }
+.attr-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 14px; margin: 8px 0; }
 </style>
