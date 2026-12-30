@@ -38,7 +38,12 @@ export interface Goal {
   fieldPositionX?: number; fieldPositionY?: number
   fieldPosition2X?: number; fieldPosition2Y?: number
 }
-export interface ReplayMatch extends Match { events: Goal[]; official?:Squad['official']; source_url?:string }
+export interface MediaArticle { source:string; title:string; summary:string; url:string; published:string|null }
+export interface PlayerStat { id:string; name:string; number:number|null; position:string; role:string;
+  starter:boolean; minutes:number; rating:number; stats:Record<string,number> }
+export interface ReplayMatch extends Match { events: Goal[]; official?:Squad['official']; source_url?:string;
+  media?: { articles: MediaArticle[]; checked_at: string|null };
+  player_stats?: { sides: Partial<Record<'city'|'opp',{team:string;players:PlayerStat[]}>>; checked_at: string|null } }
 export type Phase = 'build' | 'possession' | 'attack' | 'press' | 'defend' | 'transition'
 export type Preset = 'balanced' | 'wide' | 'press' | 'counter' | 'patient'
 export interface Board {

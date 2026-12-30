@@ -45,3 +45,27 @@ span { margin-left: auto; }
 span::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 span[data-state="正常"] { color: var(--ok); }
 span[data-state="无法连接"], p { color: var(--error); }
+
+/* 战术锐评与媒体评论：移动端不横向溢出 */
+.sharp-review{margin-top:10px;border:1px solid var(--border,#2a3a4d);border-radius:12px;padding:10px 14px;max-width:100%}
+.sharp-review summary{cursor:pointer;font-weight:700}
+.sharp-review .verdict{font-size:15px;line-height:1.6}
+.sharp-review ul{margin:4px 0 8px;padding-left:18px;line-height:1.6}
+.media-comments{margin-top:14px;max-width:100%}
+.media-comments article{border-top:1px solid var(--border,#2a3a4d);padding:8px 0}
+.media-comments a{display:block;font-weight:600;overflow-wrap:anywhere}
+.media-comments p{margin:4px 0;line-height:1.55;overflow-wrap:anywhere}
+.player-stats{margin-top:14px;max-width:100%}
+.player-stats h4{margin:10px 0 6px}
+.stat-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px}
+.stat-list button{display:flex;justify-content:space-between;gap:8px;min-width:0;text-align:left}
+.stat-list button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stat-list button b{color:#6cabdd}
+.stat-card{border:1px solid var(--border,#2a3a4d);border-radius:10px;padding:12px;margin-top:10px;max-width:100%}
+.stat-card header{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.stat-card header b{color:#6cabdd;font-size:20px}
+.stat-card h5{margin:10px 0 6px}
+.stat-card dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:6px;margin:0}
+.stat-card dl div{background:rgba(108,171,221,.08);border-radius:8px;padding:8px}
+.stat-card dt{opacity:.75;font-size:12px}
+.stat-card dd{margin:2px 0 0;font-weight:700;font-size:17px}

@@ -4322,13 +4322,40 @@ function renderAnalysis() {
   else if (pivots >= 2) strengths.push('双后腰坐镇中路' + (holding > 0 ? '且有人专职扫荡保护' : '') + '，中卫身前有屏障');
   else if (holding > 0) strengths.push('有专职后腰保护中卫身前，防线前有屏障');
   else weaknesses.push('单后腰偏组织型，身前保护不够，对手反击直打中卫身前会很难受');
+  /* 战术锐评：纯规则引擎，无 AI，同一站位结果确定。 */
+  var halfSpaces = inSpots.filter(function (s) { return s.spot.y < 55 && Math.abs(s.spot.x - 50) >= 12 && Math.abs(s.spot.x - 50) <= 30; }).length;
+  if (halfSpaces >= 3) strengths.push('肋部站了 ' + halfSpaces + ' 人，半空间接应层次好，对手边后卫和中卫之间全是选择题');
+  else if (!halfSpaces) weaknesses.push('肋部没人，进攻只能走边线或硬打中路，对手站着就能猜到下一步');
+  var gkSpot = inSpots.filter(function (s) { return familyOfPosition(s.p.role) === 'gk'; })[0];
+  var backLine = inSpots.filter(function (s) { return s.spot.y > 58; });
+  var lineY = backLine.length ? Math.min.apply(null, backLine.map(function (s) { return s.spot.y; })) : 70;
+  if (lineY < 52 && gkSpot && gkSpot.spot.y > 88) weaknesses.push('防线压得高、门将却站得深，身后空当够对手前锋开派对，直塞一打一个准');
+  var front = inSpots.filter(function (s) { return familyOfPosition(s.p.role) === 'st'; });
+  var isolated = front.filter(function (f) {
+    return !inSpots.some(function (s) { return s !== f && Math.hypot(s.spot.x - f.spot.x, s.spot.y - f.spot.y) < 24; });
+  }).length;
+  if (isolated) weaknesses.push('前锋身边没接应，孤零零杵在前面，长传找他等于把球权打包送人');
+  var mids = city.filter(function (p) { return ['dm', 'cm', 'am'].indexOf(familyOfPosition(p.role)) >= 0; }).length;
+  if (mids >= 5) strengths.push('中场堆了 ' + mids + ' 人，人数优势明显，控球和二点球都占便宜');
+  else if (mids <= 2) weaknesses.push('中场只有 ' + mids + ' 人，对手三中场一围，球根本过不了半场');
+  var depthSpread = inSpots.length ? Math.max.apply(null, inSpots.map(function (s) { return s.spot.y; })) -
+    Math.min.apply(null, inSpots.map(function (s) { return s.spot.y; })) : 0;
+  if (depthSpread < 38) weaknesses.push('全队挤在一条横带里，纵深太扁，一脚直塞就能打穿');
   if (!strengths.length) strengths.push('阵型均衡，没有明显短板，靠执行力取胜');
   if (!weaknesses.length) weaknesses.push('暂时没挑出明显隐患，注意体能分配与换人时机');
+  var reviewScore = Math.max(5, Math.min(98, 60 + strengths.length * 5 - weaknesses.length * 6));
+  var verdict = reviewScore >= 80 ? '这套有东西，结构完整，对手教练赛前得掉几根头发。'
+    : reviewScore >= 65 ? '能打，但隐患摆在明面上，对手针对性布置就能让你难受一阵。'
+    : reviewScore >= 50 ? '想法不少，漏洞也不少，属于进球靠灵光、丢球靠必然的类型。'
+    : '这阵型先别上正式比赛，训练场上自己人看了都想反击。';
   $('analysis').innerHTML =
     scores.map(function (s) {
       return '<div class="score-row"><span>' + s.label + '</span><span class="bar"><i style="width:' +
         s.value + '%"></i></span><strong>' + s.value + '</strong></div>';
     }).join('') +
+    '<div class="sharp-review" style="margin-top:10px;border:1px solid var(--border);border-radius:12px;padding:10px 14px;max-width:100%">' +
+    '<h3 style="margin:0">战术锐评 <b>' + reviewScore + ' 分</b></h3><p style="line-height:1.6">' + esc(verdict) + '</p>' +
+    '<small class="muted">规则引擎即时生成，不依赖 AI；拖动站位或换阵型后自动更新。</small></div>' +
     '<div class="grid2" style="margin-top:8px"><div><h3 style="color:var(--green)">优势</h3><ul class="tight">' +
     strengths.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') +
     '</ul></div><div><h3 style="color:var(--red)">隐患</h3><ul class="tight">' +

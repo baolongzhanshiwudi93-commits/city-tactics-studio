@@ -10,6 +10,7 @@ import { useStudioStore } from '../stores/studio'
 import { getJson } from '../api'
 import { phases, playerName, positionName, presets } from '../types'
 import { shapes } from '../domain/tactics'
+import { reviewTactics } from '../domain/review'
 import { opponent, beijing, reserves } from '../domain/matches'
 import TacticsPitch from '../components/TacticsPitch.vue'
 import PlayerAvatar from '../components/PlayerAvatar.vue'
@@ -45,6 +46,9 @@ const list = computed(() => {
     `${playerName(p)} ${p.name_en} ${p.number}`.toLowerCase().includes(query.value.trim().toLowerCase()))
 })
 const cfg = computed(()=>b.value?.settings[b.value.phase])
+const review = computed(()=>b.value ? reviewTactics(
+  b.value.xi.map(e=>({role:e.role, ...(b.value!.positions[b.value!.phase][e.player.id]||{x:50,y:50})})),
+  b.value.formation) : null)
 const rival = computed(()=>q.value&&opponent(q.value.match))
 const date = computed(()=>q.value && beijing(q.value.match.kickoff))
 const absences = computed(()=>s.injuries.filter(i=>!i.match||i.match===q.value?.match.id))
@@ -201,6 +205,13 @@ onBeforeUnmount(()=>{stop();document.removeEventListener('fullscreenchange',sync
             <button class="icon" :title="focus?'退出全屏':'全屏'" aria-label="切换全屏" @click="fullscreen"><Minimize v-if="focus"/><Maximize v-else/></button>
           </div>
           <div class="field"><TacticsPitch :playing="playing"/></div>
+          <details v-if="review" class="sharp-review" open>
+            <summary>战术锐评 <b>{{review.score}} 分</b></summary>
+            <p class="verdict">{{review.verdict}}</p>
+            <h4>优点</h4><ul><li v-for="t in review.strengths" :key="t">{{t}}</li></ul>
+            <h4>隐患</h4><ul><li v-for="t in review.risks" :key="t">{{t}}</li></ul>
+            <small>规则引擎即时生成，不依赖 AI；拖动站位或换阵型后自动更新。</small>
+          </details>
           <div v-if="s.reference" class="tools">
             <button class="primary" @click="confirmCopy?.showModal()"><Copy/>复制到我的预测</button>
             <button @click="switchView(false)">打开我的预测</button>
