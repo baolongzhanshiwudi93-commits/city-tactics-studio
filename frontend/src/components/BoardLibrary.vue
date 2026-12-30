@@ -5,9 +5,13 @@ import { Cloud, Download, HardDrive, LogOut, Save, Trash2, X } from '@lucide/vue
 import { useStudioStore } from '../stores/studio'
 import { clone } from '../domain/tactics'
 import type { Board, Page } from '../types'
+import type { SharePayload } from '../domain/share'
 
 type Account = { username: string | null; signup: boolean; csrf: string }
 type Snapshot = { id: number; title: string; squad: number | null; data: Board; updated_at: string }
+const props=defineProps<{workbench?:SharePayload;loadDocument?:(data:unknown)=>void}>()
+const saved=ref<{name:string;data:SharePayload}[]>([])
+const localKey='city-match-context-v1:presets'
 const emit = defineEmits<{ restored: [] }>()
 const studio = useStudioStore()
 const modal = ref<HTMLDialogElement>()
@@ -20,6 +24,10 @@ const client = ref<HTMLFormElement>()
 function open() {
   cloud.value = false
   title.value = error.value = message.value = ''
+  if(props.workbench){
+    try { saved.value=JSON.parse(localStorage.getItem(localKey)||'[]') }
+    catch { error.value='本机方案读取失败，请导出 JSON。' }
+  }
   modal.value?.showModal()
 }
 defineExpose({ open })
@@ -51,7 +59,7 @@ async function run(work: () => Promise<void>) {
   } finally { busy.value = false }
 }
 async function list(n = 1) {
-  const filter = all.value ? '' : `&squad=${studio.squad?.id}`
+  const filter = props.workbench?'&schema_version=2':all.value ? '' : `&squad=${studio.squad?.id}`
   page.value = undefined
   page.value = await request<Page<Snapshot>>(`tactics-boards/?page_size=6&page=${n}${filter}`)
   current.value = n
@@ -79,7 +87,15 @@ function auth(action: 'login'|'register'|'logout') {
 }
 function save() {
   const name = title.value.trim()
-  if (!name || !studio.board || !studio.squad) return
+  if (!name || (!props.workbench&&(!studio.board || !studio.squad))) return
+  if(props.workbench&&!cloud.value){
+    try{
+      const next=[{name,data:clone(props.workbench)},...saved.value.filter(p=>p.name!==name)]
+      localStorage.setItem(localKey,JSON.stringify(next))
+      saved.value=next;title.value='';message.value='已保存到本机。';error.value=''
+    }catch{error.value='本机空间不足，请导出 JSON。'}
+    return
+  }
   if (!cloud.value) {
     studio.savePreset(name)
     title.value = ''
@@ -88,7 +104,8 @@ function save() {
   }
   run(async () => {
     await request<Snapshot>('tactics-boards/', 'POST', JSON.stringify({
-      title:name, squad:studio.squad!.id, data:studio.board,
+      title:name, squad:props.workbench?null:studio.squad!.id, data:props.workbench??studio.board,
+      schema_version:props.workbench?2:1,
     }))
     title.value = ''
     message.value = '已保存到账号。'
@@ -97,6 +114,11 @@ function save() {
 }
 function restore(index: number, row?: Snapshot) {
   try {
+    if(props.workbench){
+      props.loadDocument!(clone(row?.data??saved.value[index].data))
+      modal.value?.close()
+      return
+    }
     if (row) studio.importBoard(clone(row.data))
     else studio.restorePreset(index)
     studio.selectedId = studio.pendingOut = null
@@ -114,7 +136,7 @@ function download(row: Snapshot) {
 function remove(row: Snapshot) {
   if (removing.value !== row.id) { removing.value = row.id; return }
   run(async () => {
-    await request(`tactics-boards/${row.id}/`, 'DELETE')
+    await request(`tactics-boards/${row.id}/${props.workbench?'?schema_version=2':''}`, 'DELETE')
     await list(page.value?.results.length === 1 ? Math.max(1,current.value-1) : current.value)
   })
 }
@@ -147,7 +169,13 @@ function remove(row: Snapshot) {
           <input v-model="title" required maxlength="30" placeholder="战术名称" aria-label="战术名称"/>
           <button class="primary" :disabled="!title.trim()"><Save/>保存</button>
         </form>
-        <template v-if="!cloud">
+        <template v-if="!cloud&&workbench">
+          <small>工作台 · 本机方案</small>
+          <button v-for="(p,i) in saved" :key="p.name" class="library" @click="restore(i)">
+            {{p.name}}<small>{{p.data.homeFormation}}</small>
+          </button>
+        </template>
+        <template v-else-if="!cloud">
           <small>本场 · 本机保存</small>
           <p v-if="!studio.custom.length" class="empty-state">还没有保存的战术<small>在上方输入名称保存当前阵型，下次可一键恢复。</small></p>
           <button v-for="(p,i) in studio.custom" :key="p.name" class="library" @click="restore(i)">
@@ -155,15 +183,15 @@ function remove(row: Snapshot) {
           </button>
         </template>
         <template v-else>
-          <div class="seg">
+          <div v-if="!workbench" class="seg">
             <button v-for="v in [false,true]" :key="String(v)" :aria-pressed="all===v" @click="all=v;run(()=>list())">{{v?'全部战术':'当前名单'}}</button>
           </div>
           <button v-if="!page && !busy" @click="run(()=>list())">刷新列表</button>
           <p v-if="page?.count===0" class="empty">暂无已保存的战术</p>
           <div v-for="row in page?.results" :key="row.id" class="line">
-            <button class="snapshot" :disabled="row.squad!==studio.squad?.id" @click="restore(0,row)">
+            <button class="snapshot" :disabled="!workbench&&row.squad!==studio.squad?.id" @click="restore(0,row)">
               <strong>{{row.title}}</strong>
-              <small>{{row.squad===studio.squad?.id?row.data.formation:'其他名单'}} · {{new Date(row.updated_at).toLocaleString('zh-CN')}}</small>
+              <small>{{workbench?'工作台':row.squad===studio.squad?.id?row.data.formation:'其他名单'}} · {{new Date(row.updated_at).toLocaleString('zh-CN')}}</small>
             </button>
             <button class="icon" title="下载战术" aria-label="下载战术" @click="download(row)"><Download/></button>
             <button v-if="removing===row.id" class="danger" @click="remove(row)">确认删除</button>

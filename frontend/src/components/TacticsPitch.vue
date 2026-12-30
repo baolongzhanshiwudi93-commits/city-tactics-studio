@@ -1,12 +1,23 @@
 <script setup lang="ts">
 // 鼠标、触摸和方向键共用百分比坐标，拖动只产生一步撤销记录。
-import { computed, ref } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useStudioStore } from '../stores/studio'
 import { clamp, moveBall } from '../domain/tactics'
 import { playerName } from '../types'
 import PlayerAvatar from './PlayerAvatar.vue'
-const props = defineProps<{ playing?: boolean }>()
-const studio = useStudioStore()
+type Controller = Pick<ReturnType<typeof useStudioStore>,'board'|'display'|'live'|'selectedId'|'pendingOut'|'reference'|'startMove'|'finishMove'>
+const props = defineProps<{ playing?: boolean; controller?:Controller; drawing?:boolean; rivals?:string[] }>()
+const studio = props.controller ?? useStudioStore()
+const emit=defineEmits<{cancel:[];rival:[number]}>()
+function cancel(){
+  if(dragging.value===null)return
+  if(props.controller)emit('cancel')
+  else studio.finishMove(dragging.value==='ball')
+  dragging.value=null
+}
+watch(()=>props.drawing,cancel)
+onMounted(()=>window.addEventListener('blur',cancel))
+onBeforeUnmount(()=>window.removeEventListener('blur',cancel))
 const pitch = ref<HTMLElement | null>(null)
 const dragging = ref<number | 'ball' | null>(null)
 const positions = computed(() => studio.display?.positions[studio.display.phase] || {})
@@ -54,7 +65,7 @@ function keyMove(event: KeyboardEvent, id: number | 'ball') {
 </script>
 <template>
   <div ref="pitch" class="pitch" :class="{ dragging: dragging !== null, playing }" data-testid="pitch"
-    @pointermove="update" @pointerup="end" @pointercancel="end" @lostpointercapture="end">
+    @pointermove="update" @pointerup="end" @pointercancel="cancel" @lostpointercapture="cancel">
     <div class="field-markings" aria-hidden="true">
       <div class="half-line"></div><div class="center-circle"></div><div class="center-dot"></div>
       <div class="penalty top"><i></i><b></b></div><div class="penalty bottom"><i></i><b></b></div>
@@ -68,7 +79,12 @@ function keyMove(event: KeyboardEvent, id: number | 'ball') {
       <line v-for="entry in central" :key="entry.player.id" :x1="studio.display.ball.x" :y1="studio.display.ball.y"
         :x2="positions[entry.player.id]?.x" :y2="positions[entry.player.id]?.y" />
     </svg>
-    <i v-for="(p,i) in studio.live?.opponents" :key="i" class="rival-marker" :style="{left:`${p.x}%`,top:`${p.y}%`}"></i>
+    <slot/>
+    <template v-for="(p,i) in studio.live?.opponents" :key="i">
+      <button v-if="rivals" class="rival-marker" :title="rivals[i]" :aria-label="rivals[i]||`对手位置 ${i+1}`"
+        :style="{left:`${p.x}%`,top:`${p.y}%`}" @click="emit('rival',i)">{{rivals[i]?.split(' ')[0]||'·'}}</button>
+      <i v-else class="rival-marker" :style="{left:`${p.x}%`,top:`${p.y}%`}"></i>
+    </template>
     <button v-for="entry in studio.display?.xi" :key="entry.player.id" class="pitch-player"
       :class="{ selected: studio.selectedId === entry.player.id, keeper: entry.player.position === 'GK',
         moving: dragging === entry.player.id, outgoing: studio.pendingOut === entry.player.id }"

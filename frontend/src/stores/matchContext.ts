@@ -1,36 +1,51 @@
 // MatchContext Pinia store：单一状态源，持久化到新键（不动旧存档键）。
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
+import { restoreDocument } from '../domain/workbench'
+import { sharePayload } from '../domain/share'
 import {
   applyPresetToContext, caToAttr, clampAttr, defaultContext, defaultPhaseParams, validateSubPlan,
   type Drawing, type MatchContextState, type PhaseParams, type PitchPos, type PlayerAttrs, type SixPhase, type SquadPlayer, type SubPlan,
 } from '../domain/matchContext'
 
-const KEY = 'city-match-context-v1'
+export const KEY = 'city-match-context-v1'
 function load(): MatchContextState {
   try {
     const raw = localStorage.getItem(KEY)
     if (raw) {
       const parsed = JSON.parse(raw)
-      const base = defaultContext()
-      const merged = { ...base, ...parsed, timeline: [], lastRunDebug: '' }
-      // 旧存档无六阶段战术：逐阶段补默认，保留已存的阶段站位/参数
-      for (const key of Object.keys(base.sixPhaseTactics) as SixPhase[])
-        merged.sixPhaseTactics[key] = { ...base.sixPhaseTactics[key], ...(parsed.sixPhaseTactics?.[key] ?? {}) }
-      return merged
+      return restoreDocument(parsed)
     }
   } catch { /* 损坏则用默认 */ }
   return defaultContext()
 }
 export const useMatchContext = defineStore('matchContext', () => {
   const ctx = ref<MatchContextState>(load())
-  watch(ctx, v => {
+  let previous=JSON.stringify(sharePayload(ctx.value))
+  function reload(){
+    ctx.value=load()
+    previous=JSON.stringify(sharePayload(ctx.value))
+  }
+  watch(()=>JSON.stringify(sharePayload(ctx.value)), value => {
     try {
-      const { timeline: _t, lastRunDebug: _d, ...persist } = v
-      localStorage.setItem(KEY, JSON.stringify(persist))
+      if(value===previous)return
+      const raw=localStorage.getItem(KEY)
+      if(raw){
+        const data=JSON.parse(raw)
+        // 后台请求晚于页面切换返回时，不覆盖已在工作台继续编辑的文档。
+        if(JSON.stringify(sharePayload(restoreDocument(data)))!==previous)return
+        if(data.v!==2&&!localStorage.getItem(KEY+':backup'))localStorage.setItem(KEY+':backup',raw)
+      }
+      localStorage.setItem(KEY,value)
+      previous=value
     } catch { /* 存储不可用时静默 */ }
-  }, { deep: true })
+  })
 
+  return {ctx,reload,...contextActions(ctx)}
+})
+
+// 工作台和模拟页复用操作，不共享分享预览或预测的自动保存监听器。
+export function contextActions(ctx:{value:MatchContextState}) {
   function setAttr(playerId: string, key: keyof PlayerAttrs, value: number) {
     const p = ctx.value.homeSquad.find(x => x.id === playerId)
     if (p) p.attrs[key] = clampAttr(value)
@@ -69,6 +84,12 @@ export const useMatchContext = defineStore('matchContext', () => {
     const out = ctx.value.homeSquad[si], inn = ctx.value.homeBench[bi]
     ctx.value.homePositions[inn.id] = ctx.value.homePositions[out.id] ?? { x: 50, y: 50 }
     delete ctx.value.homePositions[out.id]
+    for(const phase of Object.values(ctx.value.sixPhaseTactics)){
+      if(phase.positions[out.id]) phase.positions[inn.id]=phase.positions[out.id]
+      delete phase.positions[out.id]
+    }
+    out.baseRole ??= out.role
+    inn.baseRole ??= inn.role
     inn.role = out.role
     ctx.value.homeSquad[si] = inn
     ctx.value.homeBench[bi] = out
@@ -103,6 +124,6 @@ export const useMatchContext = defineStore('matchContext', () => {
   function clearDrawings(scope?: string) {
     ctx.value.drawings = scope ? ctx.value.drawings.filter(d => d.scope !== scope) : []
   }
-  return { ctx, setAttr, applyFmDefaults, setPhase, applyRealSquad, setPosition, swapStarter, addSubPlan, removeSubPlan,
+  return { setAttr, applyFmDefaults, setPhase, applyRealSquad, setPosition, swapStarter, addSubPlan, removeSubPlan,
     setPhasePosition, setPhaseParam, setParamMode, applyPreset, resetPhase, addDrawing, clearDrawings }
-})
+}

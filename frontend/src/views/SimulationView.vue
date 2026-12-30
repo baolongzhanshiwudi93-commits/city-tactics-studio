@@ -6,6 +6,7 @@ import { getJson } from '../api'
 import { useMatchContext } from '../stores/matchContext'
 import { SIX_PHASES, attrsFromCa, buildHomeTactics, debugSnapshot, type PlayerAttrs } from '../domain/matchContext'
 const mcStore = useMatchContext()
+mcStore.reload()
 const ctx = mcStore.ctx
 const editPlayerId = ref(ctx.homeSquad[10].id)
 const editPlayer = computed(() => ctx.homeSquad.find(p => p.id === editPlayerId.value) ?? ctx.homeSquad[0])
@@ -57,7 +58,7 @@ onMounted(async () => {
   try {
     const profiles = await getJson<{ ratings?: { data: Record<string, { ca: number }> } }>('players/profiles/')
     const cas = Object.values(profiles.ratings?.data ?? {}).map(v => v.ca).filter(v => v > 0).sort((a, b) => b - a).slice(0, 18)
-    if (cas.length) {
+    if (cas.length && ctx.homeSquad.every(p=>p.id.startsWith('home-'))) {
       mcStore.applyFmDefaults(cas)
       fmNote.value = `我方与对手球员属性来源均为 FM CA 映射（1-20），曼城可在下方修改，改后立即生效且自动保存`
     }
@@ -66,7 +67,10 @@ onMounted(async () => {
     const data = await getJson<{ teams: OppTeam[]; checked_at: string | null; note?: string }>('squad/opponents/')
     oppTeams.value = data.teams ?? []
     if (oppTeams.value.length) {
-      oppId.value = oppTeams.value[0].id; pickOpponent()
+      const target=oppTeams.value.find(t=>t.id===ctx.awayTeamId)
+      if(target||ctx.awayName==='对手'){
+        oppId.value = (target??oppTeams.value[0]).id; pickOpponent()
+      }else away.name=ctx.awayName
       /* pickOpponent 已设置含 FM CA 覆盖率的说明 */
     } else oppNote.value = data.note ?? '对手阵容尚未同步，暂用模板对手'
   } catch { oppNote.value = '对手阵容接口暂不可用，暂用模板对手' }
