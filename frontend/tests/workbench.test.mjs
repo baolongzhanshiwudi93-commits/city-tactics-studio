@@ -101,3 +101,44 @@ test('引擎接入六阶段站位：设计站位改变走位且确定性', () =>
   const rPress = simulateMatch(buildHomeTactics(ctx2, defaultTactics('曼城')), defaultTactics('对手'), 99)
   assert.ok(avgHomeX(r1) < avgHomeX(rPress), `low ${avgHomeX(r1)} press ${avgHomeX(rPress)}`)
 })
+
+import { encodeShare, decodeShare, applyShare, parseShareHash, shareHash } from '../src/domain/share.ts'
+import { liveState, ballTrail, verticalPos, replayTimeline } from '../src/domain/simulation.ts'
+
+test('分享链接：阵容/六阶段/换人/种子压缩往返还原', async () => {
+  const ctx = ctxWithBench()
+  ctx.seed = 777; ctx.awayName = '热刺'; ctx.homeFormation = '4-3-3'
+  ctx.homeSquad[10].name = '哈兰德'; ctx.homeSquad[10].photo = 'blob:should-not-share'
+  ctx.subPlans.push({ id: 'a', minute: 65, outId: ctx.homeSquad[10].id, inId: 'bench-1' })
+  ctx.sixPhaseTactics.OOP_LOW.params.pressing = 0.31
+  const encoded = await encodeShare(ctx)
+  assert.ok(encoded.length < JSON.stringify(ctx).length, 'gzip 应压缩')
+  assert.equal(parseShareHash(shareHash(encoded)), encoded)
+  const payload = await decodeShare(encoded)
+  assert.equal(payload.seed, 777); assert.equal(payload.awayName, '热刺')
+  assert.equal(payload.homeSquad[10].photo, undefined)
+  const restored = defaultContext(); applyShare(restored, payload)
+  assert.equal(restored.homeFormation, '4-3-3')
+  assert.equal(restored.subPlans[0].minute, 65)
+  assert.equal(restored.sixPhaseTactics.OOP_LOW.params.pressing, 0.31)
+  assert.equal(await decodeShare('g.!!!bad'), null)
+})
+test('分支模拟：从当前分钟续跑继承比分且确定性', () => {
+  const resume = { fromMinute: 60, score: [2, 1], xg: [1.8, 0.9], shots: [10, 6] }
+  const r1 = simulateMatch(defaultTactics('曼城'), defaultTactics('对手'), 99, resume)
+  const r2 = simulateMatch(defaultTactics('曼城'), defaultTactics('对手'), 99, resume)
+  assert.deepEqual(r1, r2)
+  assert.ok(r1.timeline.every(e => e.minute >= 60))
+  assert.ok(r1.homeScore >= 2 && r1.awayScore >= 1)
+  assert.ok(r1.homeXG >= 1.8 && r1.homeShots >= 10)
+})
+test('回放实时状态/球路轨迹/竖版坐标', () => {
+  const r = simulateMatch(defaultTactics('曼城'), defaultTactics('对手'), 5)
+  const replay = replayTimeline(r)
+  const end = liveState(replay, replay.length - 1)
+  assert.deepEqual(end.score, [r.homeScore, r.awayScore])
+  const goalIdx = replay.findIndex(e => e.isGoal)
+  if (goalIdx >= 0) assert.ok(ballTrail(replay, goalIdx).length >= 2)
+  assert.deepEqual(verticalPos(105, 34), { left: 50, top: 0 })
+  assert.deepEqual(verticalPos(0, 0), { left: 0, top: 100 })
+})
