@@ -7,7 +7,8 @@ import { getJson } from '../api'
 import { playerName, type Page, type Player } from '../types'
 import { shapes, slots } from '../domain/tactics'
 import { useMatchContext } from '../stores/matchContext'
-import { attrsFromCa, buildHomeTactics, type PlayerAttrs, type SquadPlayer } from '../domain/matchContext'
+import { PRESET_TEMPLATES, SIX_PHASES, attrsFromCa, buildHomeTactics, effectiveParams, phasePosition,
+  type PhaseParams, type PlayerAttrs, type SixPhase, type SquadPlayer } from '../domain/matchContext'
 import { defaultTactics, simulateMatch, type MatchReport } from '../domain/simulation'
 
 const store = useMatchContext()
@@ -17,6 +18,7 @@ const note = ref('曼城名单加载中（ESPN 同步 · FM CA 属性）…')
 const selectedId = ref('')
 const pitchEl = ref<HTMLElement>()
 let dragId = ''
+let dragPhase = false
 
 const attrLabels: { key: keyof PlayerAttrs; label: string }[] = [
   { key: 'pace', label: '速度' }, { key: 'pass', label: '传球' }, { key: 'shoot', label: '射门' },
@@ -37,16 +39,30 @@ function applyFormation(code: string) {
     store.setPosition(p.id, { x: target[i].x, y: target[i].y })
   })
 }
-function onPointerDown(e: PointerEvent, id: string) {
-  dragId = id; selectedId.value = id
+function onPointerDown(e: PointerEvent, id: string, phase = false) {
+  dragId = id; dragPhase = phase; selectedId.value = id
   ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
 }
 function onPointerMove(e: PointerEvent) {
   if (!dragId || !pitchEl.value) return
   const r = pitchEl.value.getBoundingClientRect()
-  store.setPosition(dragId, { x: ((e.clientX - r.left) / r.width) * 100, y: ((e.clientY - r.top) / r.height) * 100 })
+  const pos = { x: ((e.clientX - r.left) / r.width) * 100, y: ((e.clientY - r.top) / r.height) * 100 }
+  if (dragPhase) store.setPhasePosition(ctx.activePhase, dragId, pos)
+  else store.setPosition(dragId, pos)
 }
-function onPointerUp() { dragId = '' }
+function onPointerUp() { dragId = ''; dragPhase = false }
+// 六阶段战术（阶段2b）
+const paramSliders: { key: keyof PhaseParams; label: string }[] = [
+  { key: 'pressing', label: '压迫强度' }, { key: 'tempo', label: '比赛节奏' },
+  { key: 'width', label: '宽度' }, { key: 'lineHeight', label: '防线高度' },
+]
+const activeParams = computed(() => effectiveParams(ctx, ctx.activePhase))
+const phaseLabel = computed(() => SIX_PHASES.find(p => p.key === ctx.activePhase)?.label)
+const presetNote = ref('')
+function applyPreset(id: string, label: string) {
+  if (store.applyPreset(id)) presetNote.value = `已应用「${label}」：六阶段站位与参数已写入，可逐阶段拖拽微调，球员属性未改动`
+}
+function pickPhase(key: SixPhase) { store.setPhase(key) }
 function tapBench(benchId: string) {
   if (selectedId.value && ctx.homeSquad.some(p => p.id === selectedId.value)) {
     store.swapStarter(selectedId.value, benchId)
@@ -221,8 +237,54 @@ onMounted(async () => {
     </section>
 
     <section v-else-if="step === 'tactics'">
-      <p class="note">六阶段战术设计（每阶段独立站位+预设模板）为阶段 2b，本步先用现有六阶段倾向，数据已与布阵同源。</p>
-      <RouterLink class="primary link" to="/lab">打开六阶段战术</RouterLink>
+      <p class="note">六阶段分别设计站位与参数，模拟时引擎按当前阶段取站位作球员目标位置。切换阶段不会覆盖球员自定义属性。</p>
+      <h2>预设战术模板</h2>
+      <div class="presets">
+        <button v-for="t in PRESET_TEMPLATES" :key="t.id" class="preset-card"
+          :class="{ on: ctx.appliedPreset === t.id }" @click="applyPreset(t.id, t.label)">
+          <strong>{{ t.label }}</strong><small>{{ t.desc }}</small>
+        </button>
+      </div>
+      <p v-if="presetNote" class="note">{{ presetNote }}</p>
+
+      <nav class="phases" aria-label="六阶段">
+        <button v-for="ph in SIX_PHASES" :key="ph.key" :class="{ on: ctx.activePhase === ph.key }"
+          @click="pickPhase(ph.key)">{{ ph.label }}</button>
+      </nav>
+
+      <div ref="pitchEl" class="pitch" @pointermove="onPointerMove" @pointerup="onPointerUp">
+        <div class="line mid"></div><div class="circle"></div>
+        <div class="box top"></div><div class="box bottom"></div>
+        <span class="phase-tag">{{ phaseLabel }}站位 · 拖拽调整</span>
+        <button v-for="(p, i) in ctx.homeSquad" :key="p.id" class="chip"
+          :class="{ sel: selectedId === p.id }"
+          :style="{ left: phasePosition(ctx, ctx.activePhase, p, i).x + '%', top: phasePosition(ctx, ctx.activePhase, p, i).y + '%' }"
+          @pointerdown="onPointerDown($event, p.id, true)">
+          <span class="avatar">
+            <img v-if="p.photo" :src="p.photo" :alt="p.name" />
+            <span v-else>{{ initials(p.name) }}</span>
+            <b class="num">{{ p.number ?? '—' }}</b>
+          </span>
+          <span class="pname">{{ p.name }}</span>
+          <span class="prole">{{ p.role }}</span>
+        </button>
+      </div>
+
+      <div class="row">
+        <span>参数范围</span>
+        <button class="toggle" :class="{ on: ctx.paramMode === 'phase' }" @click="store.setParamMode('phase')">按阶段</button>
+        <button class="toggle" :class="{ on: ctx.paramMode === 'global' }" @click="store.setParamMode('global')">全局共用</button>
+        <button class="toggle" @click="store.resetPhase(ctx.activePhase)">重置本阶段</button>
+      </div>
+      <div class="sliders">
+        <label v-for="sl in paramSliders" :key="sl.key">
+          <span>{{ sl.label }} <b>{{ Math.round(activeParams[sl.key] * 100) }}</b></span>
+          <input type="range" min="0" max="100" :value="Math.round(activeParams[sl.key] * 100)"
+            @input="store.setPhaseParam(ctx.activePhase, sl.key, Number(($event.target as HTMLInputElement).value) / 100)" />
+        </label>
+      </div>
+      <p class="note">{{ ctx.paramMode === 'global' ? '全局模式：四项参数六阶段共用。' : `按阶段模式：只改「${phaseLabel}」的参数，其余阶段不受影响。` }}</p>
+      <RouterLink class="link" to="/lab">旧版六阶段战术（保留）</RouterLink>
       <button class="primary next" @click="step = 'simulate'">下一步：模拟 →</button>
     </section>
 
@@ -282,6 +344,22 @@ onMounted(async () => {
 .subs { padding-left: 18px; } .subs li { margin: 6px 0; }
 .opp-card { display: flex; gap: 14px; align-items: flex-start; background: #6cabdd22; border: 1px solid #6cabdd55; border-radius: 12px; padding: 14px; }
 .attr-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 14px; margin: 8px 0; }
+.presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.preset-card { text-align: left; background: linear-gradient(145deg, #6cabdd26, #6cabdd0d); border: 1px solid #6cabdd55;
+  border-radius: 14px; color: inherit; padding: 12px; cursor: pointer; display: flex; flex-direction: column; gap: 4px; }
+.preset-card.on { border-color: #6cabdd; background: #6cabdd; color: #04121f; }
+.preset-card small { opacity: .8; }
+.phases { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 4px; }
+.phases button { flex: 1 1 30%; padding: 10px 4px; border-radius: 999px; border: 1px solid #6cabdd55;
+  background: #6cabdd14; color: inherit; font-weight: 700; cursor: pointer; }
+.phases button.on { background: #6cabdd; color: #04121f; }
+.phase-tag { position: absolute; left: 10px; top: 8px; background: #04121fcc; color: #6cabdd;
+  border: 1px solid #6cabdd88; border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 700; }
+.toggle { padding: 8px 14px; border-radius: 999px; border: 1px solid #6cabdd55; background: #6cabdd14; color: inherit; cursor: pointer; }
+.toggle.on { background: #6cabdd; color: #04121f; font-weight: 700; }
+.sliders { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 20px; margin: 8px 0; }
+.sliders label { display: flex; flex-direction: column; gap: 4px; }
+.sliders input[type=range] { accent-color: #6cabdd; width: 100%; }
 .events { max-height: 240px; overflow: auto; padding-left: 22px; }
 @media (min-width: 760px) { .pitch { aspect-ratio: 68 / 105; } }
 </style>

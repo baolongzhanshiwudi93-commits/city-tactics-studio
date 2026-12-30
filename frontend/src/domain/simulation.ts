@@ -19,6 +19,12 @@ export interface TeamTactics {
   defenseRating?: number
   formation?: string
   substitutions?: EngineSubPlan[] // 换人计划，到分钟自动执行
+  phaseTactics?: Partial<Record<Phase, PhaseTacticInput>> // 六阶段站位+参数（工作台）
+}
+/** 单阶段战术输入：positions 为米坐标（主队视角向右攻，客队自动镜像），与首发顺序对齐。 */
+export interface PhaseTacticInput {
+  pressing: number; tempo: number; width: number; lineHeight: number
+  positions: { role: string; x: number; y: number }[]
 }
 export interface EngineSubPlan {
   minute: number; outName: string; inName: string; outRole?: string
@@ -168,26 +174,44 @@ export function simulateMatch(home: TeamTactics, away: TeamTactics, seed: number
     const defPhase: Phase = justTurnover ? 'TRANSITION_DEFENSE' : def.pressingIntensity > 0.65 && third !== 2 ? 'TRANSITION_DEFENSE' : 'OOP_LOW'
     justTurnover = false
 
-    // 战术目标位置：全队随球纵向平移、宽度伸缩、内收边后卫、压迫方前压
-    for (const list of agents) for (const a of list) {
+    // 战术目标位置：六阶段站位优先（工作台设计），否则基础站位随球平移/宽度伸缩/内收/前压
+    const phaseOf = (team: 0 | 1): Phase => team === attId ? attPhase : defPhase
+    const phaseInput = (team: 0 | 1) => tactics[team].phaseTactics?.[phaseOf(team)]
+    for (const list of agents) for (let ai = 0; ai < list.length; ai++) {
+      const a = list[ai]
       const own = a.team === attId
       const t = tactics[a.team]
-      const shift = (owner.x - PITCH.length / 2) * (own ? 0.35 : 0.25) * (a.team === 0 ? 1 : 1)
-      let tx = a.baseX + shift * (a.role === 'GK' ? 0.2 : 1)
-      let ty = PITCH.width / 2 + (a.baseY - PITCH.width / 2) * (0.75 + t.widthPreference * 0.5)
+      const pin = phaseInput(a.team)
+      const designed = pin?.positions[ai]
+      const shift = (owner.x - PITCH.length / 2) * (own ? 0.35 : 0.25)
+      let tx: number, ty: number
+      if (designed) {
+        // 设计站位（客队镜像）+ 小幅随球平移 + 防线高度推移
+        const dx0 = a.team === 0 ? designed.x : PITCH.length - designed.x
+        const dy0 = a.team === 0 ? designed.y : PITCH.width - designed.y
+        tx = dx0 + shift * 0.4 * (a.role === 'GK' ? 0.2 : 1) + (pin!.lineHeight - 0.5) * 14 * (a.team === 0 ? 1 : -1) * (a.role === 'GK' ? 0.3 : 1)
+        ty = PITCH.width / 2 + (dy0 - PITCH.width / 2) * (0.8 + pin!.width * 0.4)
+      } else {
+        tx = a.baseX + shift * (a.role === 'GK' ? 0.2 : 1)
+        ty = PITCH.width / 2 + (a.baseY - PITCH.width / 2) * (0.75 + t.widthPreference * 0.5)
+      }
       if (own && t.invertedFullbacks && (a.role === 'LB' || a.role === 'RB')) { ty = PITCH.width / 2 + (ty - PITCH.width / 2) * 0.45; tx += (a.team === 0 ? 8 : -8) }
-      if (!own && t.pressingIntensity > 0.6) tx += (owner.x - tx) * 0.12
+      const pressEff = pin?.pressing ?? t.pressingIntensity
+      if (!own && pressEff > 0.6) tx += (owner.x - tx) * 0.12 * (0.5 + pressEff)
       if (a === owner) { tx = a.x; ty = a.y }
       const speed = (2.2 + a.pace * 3.5) * a.stamina * TICK
       const dx = tx - a.x; const dy = ty - a.y; const d = Math.hypot(dx, dy)
       if (d > 0.1) { const step = Math.min(d, speed); a.x += (dx / d) * step; a.y += (dy / d) * step }
       a.x = clamp(a.x, 1, PITCH.length - 1); a.y = clamp(a.y, 1, PITCH.width - 1)
-      a.stamina = clamp(a.stamina - TICK / 60 * 0.0035 * (own ? 0.6 + t.tempo : 0.5 + t.pressingIntensity), 0.45, 1)
+      a.stamina = clamp(a.stamina - TICK / 60 * 0.0035 * (own ? 0.6 + (pin?.tempo ?? t.tempo) : 0.5 + pressEff), 0.45, 1)
     }
     // 压力：最近防守者距离
     let nearest = 999; let nearestDef = agents[defId][5]
     for (const a of agents[defId]) { const d = Math.hypot(a.x - owner.x, a.y - owner.y); if (d < nearest) { nearest = d; nearestDef = a } }
-    const pressure = clamp((1 - nearest / 16) * (0.5 + def.pressingIntensity), 0.05, 1)
+    const defPress = phaseInput(defId)?.pressing ?? def.pressingIntensity
+    const attTempo = phaseInput(attId)?.tempo ?? att.tempo
+    const attWidth = phaseInput(attId)?.width ?? att.widthPreference
+    const pressure = clamp((1 - nearest / 16) * (0.5 + defPress), 0.05, 1)
     const from = { third, channel: channelOf(owner.y), x: owner.x, y: owner.y }
     const attAttr = att.attackRating ?? 0.5; const defAttr = def.defenseRating ?? 0.5
     const push = (action: string, xG: number, isGoal: boolean, description: string) => {
@@ -202,11 +226,11 @@ export function simulateMatch(home: TeamTactics, away: TeamTactics, seed: number
     // 意图决策
     const shootScore = attX > 88 ? 0.46 : attX > 76 ? 0.15 : attX > 66 ? -0.08 : -1
     const candidates = [
-      { name: 'SHOT', score: shootScore + att.tempo * 0.12 - pressure * 0.2 },
+      { name: 'SHOT', score: shootScore + attTempo * 0.12 - pressure * 0.2 },
       { name: 'THROUGH', score: (third === 1 ? 0.3 : third === 2 ? 0.22 : 0.02) + att.buildupRisk * 0.15 - pressure * 0.15 },
-      { name: 'PASS', score: 0.55 + (1 - att.tempo) * 0.1 - pressure * 0.1 },
-      { name: 'CARRY', score: 0.3 + att.tempo * 0.15 - pressure * 0.18 },
-      { name: 'SWITCH', score: 0.14 + att.widthPreference * 0.18 },
+      { name: 'PASS', score: 0.55 + (1 - attTempo) * 0.1 - pressure * 0.1 },
+      { name: 'CARRY', score: 0.3 + attTempo * 0.15 - pressure * 0.18 },
+      { name: 'SWITCH', score: 0.14 + attWidth * 0.18 },
     ]
     const chosen = sampleSoftmax(candidates, 0.22, rng)
     if (chosen === 'SHOT' && attX > 60) {

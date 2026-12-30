@@ -2,7 +2,8 @@
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
 import {
-  caToAttr, clampAttr, defaultContext, validateSubPlan, type MatchContextState, type PitchPos, type PlayerAttrs, type SixPhase, type SquadPlayer, type SubPlan,
+  applyPresetToContext, caToAttr, clampAttr, defaultContext, defaultPhaseParams, validateSubPlan,
+  type MatchContextState, type PhaseParams, type PitchPos, type PlayerAttrs, type SixPhase, type SquadPlayer, type SubPlan,
 } from '../domain/matchContext'
 
 const KEY = 'city-match-context-v1'
@@ -12,7 +13,11 @@ function load(): MatchContextState {
     if (raw) {
       const parsed = JSON.parse(raw)
       const base = defaultContext()
-      return { ...base, ...parsed, timeline: [], lastRunDebug: '' }
+      const merged = { ...base, ...parsed, timeline: [], lastRunDebug: '' }
+      // 旧存档无六阶段战术：逐阶段补默认，保留已存的阶段站位/参数
+      for (const key of Object.keys(base.sixPhaseTactics) as SixPhase[])
+        merged.sixPhaseTactics[key] = { ...base.sixPhaseTactics[key], ...(parsed.sixPhaseTactics?.[key] ?? {}) }
+      return merged
     }
   } catch { /* 损坏则用默认 */ }
   return defaultContext()
@@ -76,5 +81,24 @@ export const useMatchContext = defineStore('matchContext', () => {
     return null
   }
   function removeSubPlan(id: string) { ctx.value.subPlans = ctx.value.subPlans.filter(p => p.id !== id) }
-  return { ctx, setAttr, applyFmDefaults, setPhase, applyRealSquad, setPosition, swapStarter, addSubPlan, removeSubPlan }
+  /** 阶段站位拖拽：只写该阶段 positions，不动布阵与球员属性。 */
+  function setPhasePosition(phase: SixPhase, playerId: string, pos: PitchPos) {
+    ctx.value.sixPhaseTactics[phase].positions[playerId] =
+      { x: Math.min(94, Math.max(6, pos.x)), y: Math.min(96, Math.max(4, pos.y)) }
+  }
+  /** 参数滑杆：全局模式写 globalParams（全阶段共用），否则写当前阶段。 */
+  function setPhaseParam(phase: SixPhase, key: keyof PhaseParams, value: number) {
+    const v = Math.min(1, Math.max(0, value))
+    if (ctx.value.paramMode === 'global') ctx.value.globalParams[key] = v
+    else ctx.value.sixPhaseTactics[phase].params[key] = v
+  }
+  function setParamMode(mode: 'phase' | 'global') { ctx.value.paramMode = mode }
+  /** 一键应用预设模板（六阶段站位+参数），之后可自定义；不覆盖球员属性。 */
+  function applyPreset(templateId: string) { return applyPresetToContext(ctx.value, templateId) }
+  /** 重置某阶段为默认站位推导 + 默认参数。 */
+  function resetPhase(phase: SixPhase) {
+    ctx.value.sixPhaseTactics[phase] = { positions: {}, params: defaultPhaseParams(phase) }
+  }
+  return { ctx, setAttr, applyFmDefaults, setPhase, applyRealSquad, setPosition, swapStarter, addSubPlan, removeSubPlan,
+    setPhasePosition, setPhaseParam, setParamMode, applyPreset, resetPhase }
 })

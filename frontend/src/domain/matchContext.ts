@@ -1,6 +1,6 @@
 // MatchContext 单一数据源（阶段1）：主队自定义属性、客队真实名单、六阶段倾向、种子、时间线。
 // 切阶段只改 activePhase 与战术倾向修正，绝不覆盖球员自定义属性。
-import type { MatchEvent, TeamTactics } from './simulation'
+import type { MatchEvent, PhaseTacticInput, TeamTactics } from './simulation'
 
 export interface PlayerAttrs { pace: number; pass: number; shoot: number; defend: number; stamina: number; form: number } // 1-20
 export interface SquadPlayer { id: string; name: string; number: number | null; role: string; attrs: PlayerAttrs; photo?: string; ca?: number | null; position?: string }
@@ -8,14 +8,85 @@ export interface SubPlan { id: string; minute: number; outId: string; inId: stri
 export interface PitchPos { x: number; y: number } // 百分比，竖版球场：x 横向，y 纵向（0 进攻端，100 门将端）
 export type SixPhase = 'BUILD_UP' | 'PROGRESSION' | 'FINAL_THIRD' | 'TRANSITION_ATTACK' | 'TRANSITION_DEFENSE' | 'OOP_LOW'
 export const SIX_PHASES: { key: SixPhase; label: string; pressing: number; tempo: number; width: number; risk: number }[] = [
-  { key: 'BUILD_UP', label: '出球推进', pressing: -0.1, tempo: -0.1, width: 0.1, risk: 0.05 },
-  { key: 'PROGRESSION', label: '中场推进', pressing: 0, tempo: 0.05, width: 0.05, risk: 0.05 },
-  { key: 'FINAL_THIRD', label: '阵地围攻', pressing: 0.1, tempo: 0.1, width: 0.15, risk: 0.1 },
-  { key: 'TRANSITION_ATTACK', label: '攻防转换·反击', pressing: 0.05, tempo: 0.25, width: -0.1, risk: 0.2 },
+  { key: 'BUILD_UP', label: '出球', pressing: -0.1, tempo: -0.1, width: 0.1, risk: 0.05 },
+  { key: 'PROGRESSION', label: '控球', pressing: 0, tempo: 0.05, width: 0.05, risk: 0.05 },
+  { key: 'FINAL_THIRD', label: '进攻三区', pressing: 0.1, tempo: 0.1, width: 0.15, risk: 0.1 },
   { key: 'TRANSITION_DEFENSE', label: '丢球反抢', pressing: 0.25, tempo: 0.1, width: -0.05, risk: -0.05 },
-  { key: 'OOP_LOW', label: '防守落位', pressing: -0.25, tempo: -0.15, width: -0.15, risk: -0.2 },
+  { key: 'OOP_LOW', label: '防守', pressing: -0.25, tempo: -0.15, width: -0.15, risk: -0.2 },
+  { key: 'TRANSITION_ATTACK', label: '反击', pressing: 0.05, tempo: 0.25, width: -0.1, risk: 0.2 },
+]
+/** 阶段战术参数（0-1 绝对值）：压迫/节奏/宽度/防线高度。 */
+export interface PhaseParams { pressing: number; tempo: number; width: number; lineHeight: number }
+export interface PhaseTactic { positions: Record<string, PitchPos>; params: PhaseParams }
+const LINE_DEFAULT: Record<SixPhase, number> = {
+  BUILD_UP: 0.55, PROGRESSION: 0.65, FINAL_THIRD: 0.8,
+  TRANSITION_DEFENSE: 0.75, OOP_LOW: 0.35, TRANSITION_ATTACK: 0.6,
+}
+/** 默认阶段参数 = 曼城基线（压迫.7/节奏.6/宽度.7）+ 阶段倾向，与旧版引擎输入一致。 */
+export const defaultPhaseParams = (phase: SixPhase): PhaseParams => {
+  const d = SIX_PHASES.find(p => p.key === phase) ?? SIX_PHASES[1]
+  const c = (v: number) => Math.min(1, Math.max(0, v))
+  return { pressing: c(0.7 + d.pressing), tempo: c(0.6 + d.tempo), width: c(0.7 + d.width), lineHeight: LINE_DEFAULT[phase] }
+}
+export const defaultSixPhaseTactics = (): Record<SixPhase, PhaseTactic> =>
+  Object.fromEntries(SIX_PHASES.map(p => [p.key, { positions: {}, params: defaultPhaseParams(p.key) }])) as Record<SixPhase, PhaseTactic>
+/** 无自定义站位时的阶段默认形变：纵向推移 dy（负=压上）+ 横向伸缩 spread。 */
+export const PHASE_SHAPE: Record<SixPhase, { dy: number; spread: number }> = {
+  BUILD_UP: { dy: 6, spread: 1.05 }, PROGRESSION: { dy: 0, spread: 1 },
+  FINAL_THIRD: { dy: -12, spread: 1.1 }, TRANSITION_DEFENSE: { dy: -8, spread: 0.85 },
+  OOP_LOW: { dy: 12, spread: 0.75 }, TRANSITION_ATTACK: { dy: -4, spread: 0.9 },
+}
+const shapePos = (pos: PitchPos, dy: number, spread: number): PitchPos => ({
+  x: Math.min(94, Math.max(6, 50 + (pos.x - 50) * spread)),
+  y: Math.min(96, Math.max(4, pos.y + dy)),
+})
+/** 预设战术模板：每阶段站位形变 + 参数，一键应用后可再自定义。 */
+export interface PresetTemplate {
+  id: string; label: string; desc: string
+  phases: Record<SixPhase, { dy: number; spread: number; params: PhaseParams }>
+}
+const P = (pressing: number, tempo: number, width: number, lineHeight: number): PhaseParams => ({ pressing, tempo, width, lineHeight })
+export const PRESET_TEMPLATES: PresetTemplate[] = [
+  { id: 'pep', label: '瓜式控球', desc: '高位防线、拉开宽度、耐心传导', phases: {
+    BUILD_UP: { dy: 4, spread: 1.15, params: P(0.7, 0.5, 0.9, 0.7) },
+    PROGRESSION: { dy: -4, spread: 1.15, params: P(0.75, 0.55, 0.92, 0.78) },
+    FINAL_THIRD: { dy: -14, spread: 1.2, params: P(0.8, 0.6, 0.95, 0.85) },
+    TRANSITION_DEFENSE: { dy: -10, spread: 0.8, params: P(0.95, 0.7, 0.7, 0.85) },
+    OOP_LOW: { dy: 6, spread: 0.85, params: P(0.55, 0.5, 0.7, 0.55) },
+    TRANSITION_ATTACK: { dy: -6, spread: 1, params: P(0.75, 0.75, 0.85, 0.7) } } },
+  { id: 'press', label: '高位压迫', desc: '全场逼抢、防线压到中线、快节奏', phases: {
+    BUILD_UP: { dy: -2, spread: 1, params: P(0.85, 0.75, 0.7, 0.8) },
+    PROGRESSION: { dy: -8, spread: 0.95, params: P(0.9, 0.8, 0.7, 0.85) },
+    FINAL_THIRD: { dy: -16, spread: 1, params: P(0.95, 0.85, 0.75, 0.9) },
+    TRANSITION_DEFENSE: { dy: -14, spread: 0.75, params: P(1, 0.85, 0.6, 0.9) },
+    OOP_LOW: { dy: 2, spread: 0.8, params: P(0.7, 0.65, 0.6, 0.65) },
+    TRANSITION_ATTACK: { dy: -8, spread: 0.9, params: P(0.9, 0.9, 0.7, 0.8) } } },
+  { id: 'lowblock', label: '低位防反', desc: '收缩防线、让出球权、反击提速', phases: {
+    BUILD_UP: { dy: 10, spread: 0.85, params: P(0.4, 0.65, 0.55, 0.35) },
+    PROGRESSION: { dy: 6, spread: 0.8, params: P(0.4, 0.7, 0.55, 0.4) },
+    FINAL_THIRD: { dy: -4, spread: 0.9, params: P(0.5, 0.8, 0.65, 0.5) },
+    TRANSITION_DEFENSE: { dy: 4, spread: 0.7, params: P(0.6, 0.7, 0.5, 0.45) },
+    OOP_LOW: { dy: 16, spread: 0.65, params: P(0.3, 0.55, 0.45, 0.2) },
+    TRANSITION_ATTACK: { dy: -10, spread: 0.95, params: P(0.55, 0.95, 0.7, 0.45) } } },
+  { id: 'wings', label: '边路爆破', desc: '极致拉边、边锋单挑、传中轰炸', phases: {
+    BUILD_UP: { dy: 4, spread: 1.2, params: P(0.6, 0.65, 0.95, 0.55) },
+    PROGRESSION: { dy: -4, spread: 1.25, params: P(0.65, 0.75, 0.98, 0.65) },
+    FINAL_THIRD: { dy: -12, spread: 1.3, params: P(0.7, 0.8, 1, 0.75) },
+    TRANSITION_DEFENSE: { dy: -6, spread: 0.9, params: P(0.85, 0.75, 0.8, 0.75) },
+    OOP_LOW: { dy: 10, spread: 0.85, params: P(0.45, 0.6, 0.7, 0.4) },
+    TRANSITION_ATTACK: { dy: -8, spread: 1.15, params: P(0.65, 0.9, 0.95, 0.6) } } },
 ]
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v))
+/** 阵型默认站位（竖版百分比，与 tactics.slots 同算法；本地实现避免测试加载链问题）。 */
+function formationSlots(code: string): PitchPos[] {
+  if (!/^[1-5](?:-[1-5]){1,4}$/.test(code)) code = '4-2-3-1'
+  const lines = [1, ...code.split('-').map(Number)]
+  if (lines.reduce((a, b) => a + b, 0) !== 11) return formationSlots('4-2-3-1')
+  return lines.flatMap((count, row) => Array.from({ length: count }, (_, col) => ({
+    x: 50 + (col - (count - 1) / 2) * Math.min(26, 76 / Math.max(1, count - 1)),
+    y: row === 0 ? 92 : 77 - (row - 1) * 60 / (lines.length - 2),
+  })))
+}
 export const clampAttr = (v: number) => Math.min(20, Math.max(1, Math.round(v)))
 /** FM CA 0-200 → 1-20 属性；无数据返回 null（调用方保留默认并标注）。 */
 export const caToAttr = (ca: number | null | undefined): number | null =>
@@ -49,6 +120,10 @@ export interface MatchContextState {
   awayName: string
   awayFormation: string
   activePhase: SixPhase
+  sixPhaseTactics: Record<SixPhase, PhaseTactic>
+  globalParams: PhaseParams
+  paramMode: 'phase' | 'global'
+  appliedPreset: string
   seed: number
   timeline: MatchEvent[]
   lastRunDebug: string
@@ -57,7 +132,8 @@ export const defaultContext = (): MatchContextState => ({
   homeSquad: defaultHomeSquad(), homeBench: [], homeFormation: '4-2-3-1',
   homePositions: {}, subPlans: [],
   awayTeamId: '', awayName: '对手', awayFormation: '4-2-3-1',
-  activePhase: 'PROGRESSION', seed: 20261230, timeline: [], lastRunDebug: '',
+  activePhase: 'PROGRESSION', sixPhaseTactics: defaultSixPhaseTactics(),
+  globalParams: { pressing: 0.7, tempo: 0.6, width: 0.7, lineHeight: 0.65 }, paramMode: 'phase', appliedPreset: '', seed: 20261230, timeline: [], lastRunDebug: '',
 })
 /** 换人计划校验：分钟 1-90、下场者在首发、上场者在替补、同一人不能重复上下。返回错误文案或 null。 */
 export function validateSubPlan(ctx: MatchContextState, plan: SubPlan): string | null {
@@ -90,19 +166,68 @@ export function aggregateAttrs(squad: SquadPlayer[]) {
     keeper: clamp01(avg('defend')),
   }
 }
+/** 阶段站位：自定义优先，否则由布阵站位按阶段形变推导。切阶段不覆盖球员属性。 */
+export function phasePosition(ctx: MatchContextState, phase: SixPhase, player: SquadPlayer, index: number): PitchPos {
+  const custom = ctx.sixPhaseTactics[phase]?.positions[player.id]
+  if (custom) return custom
+  const base = ctx.homePositions[player.id] ?? formationSlots(ctx.homeFormation)[index] ?? { x: 50, y: 50 }
+  const shape = PHASE_SHAPE[phase]
+  return shapePos(base, shape.dy, shape.spread)
+}
+/** 生效参数：全局模式全阶段共用 globalParams，否则用该阶段参数。 */
+export const effectiveParams = (ctx: MatchContextState, phase: SixPhase): PhaseParams =>
+  ctx.paramMode === 'global' ? ctx.globalParams : (ctx.sixPhaseTactics[phase]?.params ?? defaultPhaseParams(phase))
+/** 应用预设模板：写入六阶段站位（按当前阵型形变）与参数，不动球员属性/布阵。 */
+export function applyPresetToContext(ctx: MatchContextState, templateId: string): boolean {
+  const tpl = PRESET_TEMPLATES.find(t => t.id === templateId)
+  if (!tpl) return false
+  const formation = formationSlots(ctx.homeFormation)
+  for (const { key } of SIX_PHASES) {
+    const ph = tpl.phases[key]
+    const positions: Record<string, PitchPos> = {}
+    ctx.homeSquad.forEach((p, i) => {
+      const base = ctx.homePositions[p.id] ?? formation[i] ?? { x: 50, y: 50 }
+      positions[p.id] = shapePos(base, ph.dy, ph.spread)
+    })
+    ctx.sixPhaseTactics[key] = { positions, params: { ...ph.params } }
+  }
+  ctx.appliedPreset = tpl.id
+  ctx.paramMode = 'phase'
+  return true
+}
+/** 六阶段 → 引擎输入：竖版百分比转米（主队向右攻），参数相对阶段默认做增量叠加到 base。 */
+export function enginePhaseTactics(ctx: MatchContextState, base: TeamTactics): Record<SixPhase, PhaseTacticInput> {
+  const out = {} as Record<SixPhase, PhaseTacticInput>
+  for (const { key } of SIX_PHASES) {
+    const eff = effectiveParams(ctx, key)
+    // 阶段参数为绝对值；base 滑杆相对曼城基线（.7/.6/.7）的偏移叠加其上
+    out[key] = {
+      pressing: clamp01(eff.pressing + base.pressingIntensity - 0.7),
+      tempo: clamp01(eff.tempo + base.tempo - 0.6),
+      width: clamp01(eff.width + base.widthPreference - 0.7),
+      lineHeight: clamp01(eff.lineHeight),
+      positions: ctx.homeSquad.map((p, i) => {
+        const pos = phasePosition(ctx, key, p, i)
+        return { role: p.role, x: (100 - pos.y) / 100 * 105, y: pos.x / 100 * 68 }
+      }),
+    }
+  }
+  return out
+}
 /** 由 MatchContext 生成引擎输入；阶段只做倾向修正，不动球员属性。 */
 export function buildHomeTactics(ctx: MatchContextState, base: TeamTactics): TeamTactics {
   const agg = aggregateAttrs(ctx.homeSquad)
   const phase = SIX_PHASES.find(p => p.key === ctx.activePhase) ?? SIX_PHASES[1]
+  const phases = enginePhaseTactics(ctx, base)
+  const active = phases[ctx.activePhase]
   return {
     ...base, name: '曼城',
-    pressingIntensity: clamp01(base.pressingIntensity + phase.pressing),
-    tempo: clamp01(base.tempo + phase.tempo),
-    widthPreference: clamp01(base.widthPreference + phase.width),
+    pressingIntensity: active.pressing, tempo: active.tempo, widthPreference: active.width,
     buildupRisk: clamp01(base.buildupRisk + phase.risk),
     attackRating: agg.attack, defenseRating: agg.defense,
     finishing: agg.finishing, keeperRating: agg.keeper,
     formation: ctx.homeFormation, substitutions: engineSubPlans(ctx),
+    phaseTactics: phases,
   }
 }
 export const debugSnapshot = (ctx: MatchContextState, home: TeamTactics) =>
