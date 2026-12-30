@@ -46,7 +46,7 @@ const links = [
     </nav>
     <button class="help-btn" title="使用说明" aria-label="使用说明" @click="openGuide"><CircleHelp /><span>使用说明</span></button>
     <RouterLink to="/status" class="daily-badge" title="服务状态" aria-label="服务状态" :class="{warn:studio.squad?.sync_failed}"><Activity/>
-      <span>{{ studio.squad?.last_success ? '数据更新于 ' + beijingTime(new Date(studio.squad.last_success)) + ' · 下次预计 ' + beijingTime(nextSyncTime()) + '（北京时间）' : '服务状态' }}</span>
+      <span>{{ studio.squad?.last_success ? '数据更新于 ' + beijingTime(new Date(studio.squad.last_success)) + ' · 下次检查 ' + beijingTime(nextSyncTime()) + '（北京时间）' : '服务状态' }}</span>
     </RouterLink>
   </header>
   <div v-if="cacheNote" class="warning cache-banner" role="alert">{{ cacheNote }}

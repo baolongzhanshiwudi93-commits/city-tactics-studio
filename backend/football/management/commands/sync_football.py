@@ -45,7 +45,13 @@ class Command(BaseCommand):
                     self.stdout.write(message)
                 if any(m.startswith("press:") and m.endswith(": ok") for m in messages):
                     predict_upcoming()
+        if options["scheduled"] and not options["dry_run"]:
+            # 心跳在失败时也记录：区分“定时任务没跑”与“跑了但数据源失败”。
+            # last_success 表示最近一次定时运行完成时间，失败类别看 last_error。
+            espn_state = SyncState.objects.filter(pk="espn").first()
+            SyncState.objects.update_or_create(pk="scheduler", defaults={
+                "last_success": timezone.now(),
+                "next_check": espn_state.next_check if espn_state else None,
+                "last_error": "SyncError" if errors else ""})
         if errors:
             raise CommandError("; ".join(errors))
-        if options["scheduled"] and not options["dry_run"]:
-            SyncState.objects.update_or_create(pk="scheduler", defaults={"last_success": timezone.now()})

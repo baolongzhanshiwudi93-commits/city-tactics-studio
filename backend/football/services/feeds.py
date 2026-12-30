@@ -239,12 +239,20 @@ def refresh(*, retry_only=False):
     messages.extend(stats_messages)
     if any(": " in m and not m.rsplit(": ",1)[-1].startswith("ok") for m in stats_messages):
         failures.append("player-stats")
-    if os.getenv("IG_ACCESS_TOKEN") and os.getenv("IG_BUSINESS_ID"):
+    # 授权状态只记录布尔语义（复用 SyncState，不存任何 env 值），供状态页显示真值。
+    authorized = bool(os.getenv("IG_ACCESS_TOKEN") and os.getenv("IG_BUSINESS_ID"))
+    if authorized:
         for handle in os.getenv("IG_HANDLES", "").split(","):
             if handle:
                 update(f"ins:{handle}", lambda: instagram(handle), timedelta(hours=23))
-    if not os.getenv("IG_ACCESS_TOKEN") or not os.getenv("IG_BUSINESS_ID"):
+    else:
         messages.append("ins: not connected")
+    instagram_defaults = {"next_check": None, "last_error": (
+        "instagram-failure" if any(f.startswith("ins:") for f in failures)
+        else "" if authorized else "unauthorized")}
+    if authorized:
+        instagram_defaults["last_success"] = now
+    SyncState.objects.update_or_create(pk="instagram", defaults=instagram_defaults)
     state = {"last_error": ", ".join(failures)[:120], "next_check": None}
     if failures and not retry_only:
         state["next_check"] = now + timedelta(hours=2)

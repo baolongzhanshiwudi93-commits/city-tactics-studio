@@ -3942,6 +3942,41 @@ function buildChips() {
   }
 }
 var frozenChipSpots = {}; /* 拖动球员时冻结其他棋子的显示位置，避免防重叠候选点来回跳动。 */
+/* chip-display-spot:start */
+/* 防重叠只动显示位置：偏移上限为棋子半径量级（x 4.5% / y 3.2%），优先最小位移；
+   重叠严重时宁可部分重叠并以 crowded 描边区分，也不把棋子甩离真实站位。
+   真实保存坐标永不改写；障碍移开后显示位置回到真实坐标。纯逻辑，可单测。 */
+function chipDisplaySpot(pt, occupied) {
+  var CAP_X = 4.5, CAP_Y = 3.2; /* 棋子半径量级：disc 直径约球场宽 8.7% */
+  var DIA_X = 8.7, DIA_Y = 5.64; /* 棋子直径换算到 x/y 百分比 */
+  var clampSpot = function (v, lo, hi) { return Math.min(hi, Math.max(lo, v)); };
+  var base = { x: clampSpot(pt.x, 5, 95), y: clampSpot(pt.y, 5, 94) };
+  var overlap = function (q) {
+    var penalty = 0, crowded = false;
+    for (var i = 0; i < occupied.length; i++) {
+      var d = Math.hypot((q.x - occupied[i].x) / DIA_X, (q.y - occupied[i].y) / DIA_Y);
+      if (d < 1) { penalty += (1 - d) * (1 - d); if (d < 0.85) crowded = true; }
+    }
+    return { penalty: penalty, crowded: crowded };
+  };
+  var best = null, bestScore = Infinity;
+  for (var step = 0; step <= 4; step++) {
+    var r = step / 4; /* 归一化偏移 0..1，1 即上限 */
+    var angles = step === 0 ? 1 : 16;
+    for (var j = 0; j < angles; j++) {
+      var q = {
+        x: base.x + Math.cos(j * Math.PI / 8) * CAP_X * r,
+        y: base.y + Math.sin(j * Math.PI / 8) * CAP_Y * r
+      };
+      if (q.x < 5 || q.x > 95 || q.y < 5 || q.y > 94) continue;
+      var score = overlap(q).penalty * 10 + r * r; /* 重叠惩罚优先，其次最小位移 */
+      if (score < bestScore - 1e-9) { bestScore = score; best = q; }
+    }
+  }
+  if (!best) best = base;
+  return { x: best.x, y: best.y, crowded: overlap(best).crowded };
+}
+/* chip-display-spot:end */
 function placeChips(animate) {
   var b = state.board;
   var sig = chipSignature();
@@ -3950,14 +3985,8 @@ function placeChips(animate) {
   // 仅分离显示位置，不改写玩家的存档、关键帧或预设坐标。
   const occupied=[];
   function separate(pt){
-    const wide=$('pitch').classList.contains('wide');
-    const clear=q=>occupied.every(o=>Math.abs(q.x-o.x)>(wide?14:12.8)||Math.abs(q.y-o.y)>(wide?10:10.4));
-    let best={x:clamp(pt.x,5,95),y:clamp(pt.y,5,94)};
-    if(!clear(best))search:for(let r=2;r<=44;r+=2)for(let j=0;j<16;j++){
-      const q={x:best.x+Math.cos(j*Math.PI/8)*r,y:best.y+Math.sin(j*Math.PI/8)*r*.68};
-      if(q.x>=5&&q.x<=95&&q.y>=5&&q.y<=94&&clear(q)){best=q;break search;}
-    }
-    occupied.push(best);return best;
+    const spot = chipDisplaySpot(pt, occupied);
+    occupied.push(spot); return spot;
   }
   var place = function (p, team) {
     var el = chipEls[p.id];
@@ -3974,6 +4003,7 @@ function placeChips(animate) {
     el.style.transition = (drag && drag.id === p.id) || state.replay || state.frameIndex !== null ? 'none' : trans;
     el.style.left = spot.x + '%';
     el.style.top = spot.y + '%';
+    el.classList.toggle('crowded', !!spot.crowded);
     el.style.pointerEvents = (state.mode === 'move' || state.mode === 'view') && !state.replay && state.frameIndex === null ? 'auto' : 'none';
     el.classList.toggle('view-mode', state.mode === 'view');
   };
@@ -6363,6 +6393,7 @@ input[type=range]{accent-color:var(--accent);min-height:16px;cursor:pointer;disp
   #playArea.film #pitch{--disc:24px!important;--ball:16px!important}
 }
 #pitch .chip.sel .disc,#pitch .chip:hover .disc{outline:2px solid #ffe56e;outline-offset:2px}
+#pitch .chip.crowded .disc{box-shadow:0 0 0 2px #061e20,0 0 0 4px #fff,0 2px 5px #061e2091}
 #ballSvg{display:block;width:var(--ball);height:var(--ball);filter:drop-shadow(0 2px 2px #09291a77)}
 #ball:after{content:"";position:absolute;inset:-6px;border:1px dashed #ffffffe0;border-radius:50%}
 #teams{justify-content:center;font-size:12px;color:var(--muted);gap:13px;min-height:37px}
