@@ -7,15 +7,17 @@
     "dev": "vite",
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
     "test:browser": "node tests/browser.mjs",
+    "test:workbench": "node tests/workbench.browser.cjs",
     "typecheck": "vue-tsc --noEmit",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview"
   },
   "dependencies": {
-    "vue": "^3.5.0",
+    "@lucide/vue": "^1.96.0",
+    "fabric": "7.4.0",
     "pinia": "^3.0.0",
-    "vue-router": "^4.5.0",
-    "@lucide/vue": "^1.96.0"
+    "vue": "^3.5.0",
+    "vue-router": "^4.5.0"
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^6.0.0",

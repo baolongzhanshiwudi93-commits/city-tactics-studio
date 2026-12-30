@@ -3,10 +3,10 @@
 import type { MatchEvent, PhaseTacticInput, TeamTactics } from './simulation'
 
 export interface PlayerAttrs { pace: number; pass: number; shoot: number; defend: number; stamina: number; form: number } // 1-20
-export interface SquadPlayer { id: string; name: string; nameEn?: string; number: number | null; role: string; attrs: PlayerAttrs; photo?: string; ca?: number | null; position?: string }
+export interface SquadPlayer { id: string; name: string; nameEn?: string; number: number | null; role: string; baseRole?:string; attrs: PlayerAttrs; photo?: string; ca?: number | null; position?: string }
 export interface SubPlan { id: string; minute: number; outId: string; inId: string }
 /** 画线：传球路线（实线）/跑动路线（虚线），scope 为布阵或某阶段，存 MatchContext。 */
-export interface Drawing { id: string; kind: 'pass' | 'run'; scope: string; points: PitchPos[] }
+export type Drawing = import('./drawing').TacticalDrawing
 export interface PitchPos { x: number; y: number } // 百分比，竖版球场：x 横向，y 纵向（0 进攻端，100 门将端）
 export type SixPhase = 'BUILD_UP' | 'PROGRESSION' | 'FINAL_THIRD' | 'TRANSITION_ATTACK' | 'TRANSITION_DEFENSE' | 'OOP_LOW'
 export const SIX_PHASES: { key: SixPhase; label: string; pressing: number; tempo: number; width: number; risk: number }[] = [

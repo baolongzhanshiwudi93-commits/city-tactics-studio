@@ -156,8 +156,8 @@ export function moveBall(board: Board, point: Point) {
   } else delete board.anchors[phase]
   board.ball = point
 }
-const block = slots('4-4-2').map(p=>({x:100-p.x, y:100-p.y, role:p.role}))
-export function simulation(board: Board) {
+export function simulation(board: Board, opponentFormation='4-4-2') {
+  const block = slots(opponentFormation).map(p=>({x:100-p.x, y:100-p.y, role:p.role}))
   const { ball,phase } = board
   const base = board.anchors[phase]?.ball || ball
   const opponents = board.motion.opponent ? block.map(p=>shift(p,family(p.role),phase!=='defend',base,ball,board.motion.strength)) : []

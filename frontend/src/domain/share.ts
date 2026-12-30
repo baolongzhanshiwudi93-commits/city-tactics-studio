@@ -3,7 +3,8 @@
 import type { MatchContextState } from './matchContext'
 
 export interface SharePayload {
-  v: 1
+  v: 1 | 2
+  boardUi?: MatchContextState['boardUi']
   homeSquad: MatchContextState['homeSquad']
   homeBench: MatchContextState['homeBench']
   homeFormation: string
@@ -24,7 +25,7 @@ export interface SharePayload {
 const stripPhoto = (list: MatchContextState['homeSquad']) => list.map(({ photo: _p, ...rest }) => rest)
 export function sharePayload(ctx: MatchContextState): SharePayload {
   return {
-    v: 1,
+    v: 2, boardUi: ctx.boardUi,
     homeSquad: stripPhoto(ctx.homeSquad) as SharePayload['homeSquad'],
     homeBench: stripPhoto(ctx.homeBench) as SharePayload['homeBench'],
     homeFormation: ctx.homeFormation,
@@ -53,8 +54,20 @@ const unb64url = (text: string) => {
   return Uint8Array.from(s, c => c.charCodeAt(0))
 }
 async function pipe(bytes: Uint8Array, stream: TransformStream): Promise<Uint8Array> {
-  const out = new Response(new Blob([bytes as BlobPart]).stream().pipeThrough(stream))
-  return new Uint8Array(await out.arrayBuffer())
+  const reader = new Blob([bytes as BlobPart]).stream().pipeThrough(stream).getReader()
+  const parts:Uint8Array[]=[]
+  let size=0
+  while(true){
+    const {done,value}=await reader.read()
+    if(done)break
+    size+=value.length
+    if(size>2_000_000){await reader.cancel();throw Error('分享内容过大，请导出 JSON')}
+    parts.push(value)
+  }
+  const out=new Uint8Array(size)
+  let at=0
+  for(const chunk of parts){out.set(chunk,at);at+=chunk.length}
+  return out
 }
 
 /** 编码为 hash 值：g.<gzip> 优先，环境不支持 CompressionStream 时 p.<明文>。 */
@@ -70,11 +83,11 @@ export async function encodeShare(ctx: MatchContextState): Promise<string> {
 export async function decodeShare(value: string): Promise<SharePayload | null> {
   try {
     const [kind, body] = [value.slice(0, 1), value.slice(2)]
-    if (!body || (kind !== 'g' && kind !== 'p')) return null
+    if (!body || body.length>2_800_000 || (kind !== 'g' && kind !== 'p')) return null
     let bytes: Uint8Array = unb64url(body)
     if (kind === 'g') bytes = await pipe(bytes, new DecompressionStream('gzip'))
     const parsed = JSON.parse(new TextDecoder().decode(bytes)) as SharePayload
-    if (parsed.v !== 1 || !Array.isArray(parsed.homeSquad) || parsed.homeSquad.length !== 11) return null
+    if (![1,2].includes(parsed.v) || !Array.isArray(parsed.homeSquad) || parsed.homeSquad.length !== 11) return null
     return parsed
   } catch { return null }
 }
