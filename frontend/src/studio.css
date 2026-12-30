@@ -408,7 +408,7 @@ dialog .library {overflow-wrap:anywhere}
 .cred-badge[data-tone="official"]{background:#68dfb51c;color:var(--ok)}
 .cred-badge[data-tone="media"]{background:#fbbd6218;color:#ffcc83}
 .cred-badge[data-tone="mine"]{background:#ffffff0d;color:#d3e0ed}
-.arena{grid-template-rows:auto 54px minmax(0,1fr) auto auto}
+.arena{grid-template-rows:auto auto 54px minmax(380px,1fr) auto auto;min-height:0;overflow-y:auto}
 .shaping{position:absolute;z-index:5;background:#0b141bd9;padding:6px 12px;border-radius:6px;color:var(--accent)}
 .field{position:relative}
 mark{background:#fbbd6255;color:inherit;border-radius:2px;padding:0 1px}
@@ -427,7 +427,11 @@ mark{background:#fbbd6255;color:inherit;border-radius:2px;padding:0 1px}
   .bottom-bar a{flex:1;flex-direction:column;gap:2px;font-size:10px;color:var(--muted);border-radius:0;height:100%}
   .bottom-bar a svg{width:19px;height:19px}
   .bottom-bar a.router-link-exact-active{color:var(--accent);box-shadow:inset 0 3px var(--sky)}
-  body{padding-bottom:58px}
+  body{padding-bottom:calc(58px + env(safe-area-inset-bottom))}
+  .studio{padding-bottom:calc(66px + env(safe-area-inset-bottom))}
+  .arena{grid-template-rows:auto auto auto minmax(520px,auto) auto auto;overflow:visible}
+  .field{min-height:520px}
+  .cred-meta ul{margin-bottom:2px}
   .app-header nav{display:none}
   .help-btn span{display:none}
   .toast{bottom:70px}
