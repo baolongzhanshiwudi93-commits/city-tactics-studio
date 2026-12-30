@@ -229,6 +229,8 @@ def refresh(*, retry_only=False):
             update(f"press:{match.external_id}:{publisher}", lambda: read_press(match, publisher, players),
                    timedelta(hours=3 if retry_only else 2), match)
     update("ratings", ratings, timedelta(days=7))
+    from .opponents import collect as collect_opponents
+    update("opponents", collect_opponents, timedelta(days=7))
     from .media import refresh_media
     media_messages = refresh_media(now)
     messages.extend(media_messages)

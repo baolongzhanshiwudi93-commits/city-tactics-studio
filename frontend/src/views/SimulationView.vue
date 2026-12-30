@@ -3,11 +3,21 @@
 // 本站模拟推演，非真实预测；球员属性无数据时用中性值 0.5。
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { getJson } from '../api'
-import { simulateMatch, defaultTactics, monteCarloChunked, fmToAttribute, type MatchReport, type MonteCarloResult, type TeamTactics } from '../domain/simulation'
+import { useMatchContext } from '../stores/matchContext'
+import { SIX_PHASES, buildHomeTactics, debugSnapshot, type PlayerAttrs } from '../domain/matchContext'
+const mcStore = useMatchContext()
+const ctx = mcStore.ctx
+const editPlayerId = ref(ctx.homeSquad[10].id)
+const editPlayer = computed(() => ctx.homeSquad.find(p => p.id === editPlayerId.value) ?? ctx.homeSquad[0])
+const attrLabels: { key: keyof PlayerAttrs; label: string }[] = [
+  { key: 'pace', label: '速度' }, { key: 'pass', label: '传球' }, { key: 'shoot', label: '射门' },
+  { key: 'defend', label: '防守' }, { key: 'stamina', label: '体能' }, { key: 'form', label: '状态' },
+]
+import { simulateMatch, defaultTactics, monteCarloChunked, keyEvents, replayTimeline, type MatchEvent, type MatchReport, type MonteCarloResult, type TeamTactics } from '../domain/simulation'
 
 const home = reactive<TeamTactics>(defaultTactics('曼城'))
 const away = reactive<TeamTactics>({ ...defaultTactics('对手'), pressingIntensity: 0.55, tempo: 0.5, widthPreference: 0.5, buildupRisk: 0.45 })
-const seed = ref(20261230)
+const seed = computed({ get: () => ctx.seed, set: v => { ctx.seed = v } })
 const report = ref<MatchReport | null>(null)
 const cursor = ref(0)
 const playing = ref(false)
@@ -18,20 +28,38 @@ const mcRuns = ref(200)
 const mcProgress = ref(0)
 const mcRunning = ref(false)
 const fmNote = ref('球员属性：中性值（未取到 FM 数据）')
+interface OppPlayer { id: string; name_en: string; number: number | null; position: string; position_name: string }
+interface OppTeam { id: string; name_en: string; short: string; abbr: string; players: OppPlayer[] }
+const oppTeams = ref<OppTeam[]>([])
+const oppId = ref('')
+const oppNote = ref('对手阵容加载中（ESPN 英超现役名单）…')
+const ZH: Record<string,string> = { Arsenal:'阿森纳', Chelsea:'切尔西', Liverpool:'利物浦', 'Manchester United':'曼联', Tottenham:'热刺', 'Tottenham Hotspur':'热刺', Newcastle:'纽卡斯尔', 'Newcastle United':'纽卡斯尔', 'Aston Villa':'阿斯顿维拉', Everton:'埃弗顿', 'West Ham':'西汉姆联', 'West Ham United':'西汉姆联', Brighton:'布莱顿', 'Brighton & Hove Albion':'布莱顿', 'Wolverhampton Wanderers':'狼队', 'Nottingham Forest':'诺丁汉森林', Fulham:'富勒姆', 'Crystal Palace':'水晶宫', Brentford:'布伦特福德', Bournemouth:'伯恩茅斯', Leeds:'利兹联', 'Leeds United':'利兹联', Sunderland:'桑德兰', Burnley:'伯恩利' }
+const oppTeam = computed(() => oppTeams.value.find(t => t.id === oppId.value) ?? null)
+function pickOpponent() {
+  const t = oppTeam.value
+  if (t) { away.name = ZH[t.name_en] ?? t.name_en; ctx.awayTeamId = t.id; ctx.awayName = away.name }
+}
 onMounted(async () => {
   try {
     const profiles = await getJson<{ ratings?: { data: Record<string, { ca: number }> } }>('players/profiles/')
     const cas = Object.values(profiles.ratings?.data ?? {}).map(v => v.ca).filter(v => v > 0).sort((a, b) => b - a).slice(0, 18)
     if (cas.length) {
-      const attr = fmToAttribute(cas.reduce((a, b) => a + b, 0) / cas.length)
-      home.attackRating = attr; home.defenseRating = attr; home.finishing = attr; home.keeperRating = attr
-      fmNote.value = `曼城属性：FM CA 前18均值映射（${cas.length} 人）；对手为中性值，可调滑杆对比`
+      mcStore.applyFmDefaults(cas)
+      fmNote.value = `曼城球员属性默认由 FM CA 映射（1-20），可在下方修改，改后立即生效且自动保存；对手属性暂中性值`
     }
   } catch { /* 保持中性值并已标注 */ }
+  try {
+    const data = await getJson<{ teams: OppTeam[]; checked_at: string | null; note?: string }>('squad/opponents/')
+    oppTeams.value = data.teams ?? []
+    if (oppTeams.value.length) {
+      oppId.value = oppTeams.value[0].id; pickOpponent()
+      oppNote.value = `对手为英超现役真实球员（ESPN 名单${data.checked_at ? '，同步于 ' + new Date(data.checked_at).toLocaleDateString('zh-CN') : ''}）；属性暂用中性值，可调滑杆`
+    } else oppNote.value = data.note ?? '对手阵容尚未同步，暂用模板对手'
+  } catch { oppNote.value = '对手阵容接口暂不可用，暂用模板对手' }
 })
 async function runMonteCarlo() {
   mcRunning.value = true; mcProgress.value = 0
-  mc.value = await monteCarloChunked({ ...home }, { ...away }, mcRuns.value, seed.value >>> 0, d => { mcProgress.value = d })
+  mc.value = await monteCarloChunked(buildHomeTactics(ctx, { ...home }), { ...away }, mcRuns.value, seed.value >>> 0, d => { mcProgress.value = d })
   mcRunning.value = false
 }
 
@@ -44,11 +72,24 @@ const sliders: { key: 'pressingIntensity' | 'tempo' | 'widthPreference' | 'build
 function randomSeed() { seed.value = Math.floor(Math.random() * 1_000_000_000) }
 function run() {
   stop()
-  report.value = simulateMatch({ ...home }, { ...away }, seed.value >>> 0)
+  const homeInput = buildHomeTactics(ctx, { ...home })
+  ctx.lastRunDebug = debugSnapshot(ctx, homeInput)
+  report.value = simulateMatch(homeInput, { ...away }, seed.value >>> 0)
+  ctx.timeline = report.value.timeline
+  showAllEvents.value = false
   cursor.value = 0
 }
-const current = computed(() => report.value?.timeline[Math.min(cursor.value, (report.value?.timeline.length ?? 1) - 1)] ?? null)
-const progress = computed(() => report.value ? Math.round(((cursor.value + 1) / report.value.timeline.length) * 100) : 0)
+const replay = computed<MatchEvent[]>(() => report.value ? replayTimeline(report.value) : [])
+const keys = computed<MatchEvent[]>(() => report.value ? keyEvents(report.value) : [])
+const showAllEvents = ref(false)
+const listedEvents = computed(() => showAllEvents.value ? (report.value?.timeline ?? []) : keys.value)
+const current = computed(() => replay.value[Math.min(cursor.value, Math.max(0, replay.value.length - 1))] ?? null)
+function jumpToEvent(e: MatchEvent) { const i = replay.value.indexOf(e); if (i >= 0) cursor.value = i }
+function skipToGoal() {
+  const i = replay.value.findIndex((e, idx) => idx > cursor.value && e.isGoal)
+  if (i >= 0) cursor.value = i; else stop()
+}
+const progress = computed(() => replay.value.length ? Math.round(((cursor.value + 1) / replay.value.length) * 100) : 0)
 // 球与 22 名球员真实坐标（105x68 米）映射到球场百分比
 const ballPos = computed(() => {
   const e = current.value
@@ -63,12 +104,12 @@ function stop() { playing.value = false; if (timer) { clearInterval(timer); time
 function togglePlay() {
   if (!report.value) return
   if (playing.value) { stop(); return }
-  if (cursor.value >= report.value.timeline.length - 1) cursor.value = 0
+  if (cursor.value >= replay.value.length - 1) cursor.value = 0
   playing.value = true
   timer = window.setInterval(() => {
-    if (!report.value || cursor.value >= report.value.timeline.length - 1) { stop(); return }
+    if (!report.value || cursor.value >= replay.value.length - 1) { stop(); return }
     cursor.value++
-  }, 420 / speed.value)
+  }, 1000 / speed.value)
 }
 function setSpeed(v: number) { speed.value = v; if (playing.value) { stop(); togglePlay() } }
 onBeforeUnmount(stop)
@@ -78,6 +119,45 @@ onBeforeUnmount(stop)
   <main class="sim">
     <h1>模拟比赛</h1>
     <p class="note">本站模拟推演，非真实预测。Agent 级引擎：22 名球员真实坐标、战术目标位置与意图决策，几何 xG（射门距离+角度），种子确定性：同种子、同参数，结果完全一致。{{ fmNote }}。</p>
+    <section class="opp-picker">
+      <label>选择英超对手
+        <select v-model="oppId" @change="pickOpponent" :disabled="!oppTeams.length">
+          <option v-if="!oppTeams.length" value="">模板对手（阵容同步中）</option>
+          <option v-for="t in oppTeams" :key="t.id" :value="t.id">{{ ZH[t.name_en] ?? t.name_en }}（{{ t.name_en }}）</option>
+        </select>
+      </label>
+      <span class="note">{{ oppNote }}</span>
+      <details v-if="oppTeam" class="roster">
+        <summary>{{ away.name }}现役名单（{{ oppTeam.players.length }} 人，ESPN）</summary>
+        <ul>
+          <li v-for="pl in oppTeam.players" :key="pl.id || pl.name_en">
+            <span class="num">{{ pl.number ?? '—' }}</span> {{ pl.name_en }} <span class="pos">{{ pl.position }}</span>
+          </li>
+        </ul>
+      </details>
+    </section>
+    <section class="ctx-panel">
+      <div class="phase-row">
+        <strong>六阶段倾向</strong>
+        <button v-for="ph in SIX_PHASES" :key="ph.key" :class="{ on: ctx.activePhase === ph.key }"
+          @click="mcStore.setPhase(ph.key)">{{ ph.label }}</button>
+        <span class="note">切阶段只改战术倾向，不覆盖球员属性</span>
+      </div>
+      <details class="attr-editor">
+        <summary>曼城球员自定义属性（1-20，改后立即生效并保存）</summary>
+        <label>球员
+          <select v-model="editPlayerId">
+            <option v-for="pl in ctx.homeSquad" :key="pl.id" :value="pl.id">{{ pl.role }} {{ pl.name }}</option>
+          </select>
+        </label>
+        <label v-for="a in attrLabels" :key="a.key" class="slider">
+          <span>{{ a.label }} {{ editPlayer.attrs[a.key] }}</span>
+          <input type="range" min="1" max="20" :value="editPlayer.attrs[a.key]"
+            @input="mcStore.setAttr(editPlayer.id, a.key, Number(($event.target as HTMLInputElement).value))" />
+        </label>
+      </details>
+      <p v-if="ctx.lastRunDebug" class="debug">{{ ctx.lastRunDebug }}</p>
+    </section>
     <section class="panels">
       <fieldset v-for="team in [home, away]" :key="team.name">
         <legend><input v-model="team.name" aria-label="队名" /></legend>
@@ -115,13 +195,19 @@ onBeforeUnmount(stop)
       </div>
       <p v-if="current" class="event-now">{{ current.minute }}'{{ String(current.second).padStart(2, '0') }}″ {{ current.description }}</p>
       <div class="replay-controls">
-        <button @click="togglePlay">{{ playing ? '暂停' : '播放回放' }}</button>
+        <button @click="togglePlay">{{ playing ? '暂停' : '播放关键回放' }}</button>
+        <button @click="skipToGoal">跳到下一进球</button>
+        <span class="note">精简回放 {{ replay.length }} 个镜头，约 {{ Math.round(replay.length / speed) }} 秒</span>
         <button v-for="v in [0.5, 1, 2, 4]" :key="v" :class="{ on: speed === v }" @click="setSpeed(v)">{{ v }}x</button>
-        <input type="range" min="0" :max="report.timeline.length - 1" v-model.number="cursor" aria-label="回放进度" />
+        <input type="range" min="0" :max="Math.max(0, replay.length - 1)" v-model.number="cursor" aria-label="回放进度" />
         <span>{{ progress }}%</span>
       </div>
+      <div class="events-head">
+        <strong>{{ showAllEvents ? '全部事件' : '关键事件' }}（{{ listedEvents.length }}）</strong>
+        <button @click="showAllEvents = !showAllEvents">{{ showAllEvents ? '只看关键事件' : `展开全部 ${report.timeline.length} 条` }}</button>
+      </div>
       <ol class="events">
-        <li v-for="(e, i) in report.timeline" :key="i" :class="{ goal: e.isGoal, active: i === cursor }" @click="cursor = i">
+        <li v-for="(e, i) in listedEvents" :key="i" :class="{ goal: e.isGoal, active: e === current }" @click="jumpToEvent(e)">
           {{ e.minute }}' {{ e.description }}
         </li>
       </ol>
@@ -147,7 +233,17 @@ fieldset { border: 1px solid var(--border, #334); border-radius: 12px; }
 .away-dot { background: #f87171; border: 2px solid #fff; }
 .ball { position: absolute; width: 12px; height: 12px; border-radius: 50%; background: #fff; border: 2px solid #111; transform: translate(-50%, -50%); transition: left .35s, top .35s; z-index: 2; }
 .goal-banner { position: absolute; inset: auto 0 8px; text-align: center; font-size: 28px; font-weight: 800; color: #facc15; text-shadow: 0 2px 8px #000; }
-.events { max-height: 320px; overflow: auto; }
+.events { max-height: 240px; overflow: auto; margin: 6px 0; padding-left: 22px; }
+.events-head { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; }
+.ctx-panel { margin: 12px 0; display: grid; gap: 8px; }
+.phase-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.attr-editor .slider { max-width: 420px; }
+.debug { font-size: 13px; opacity: .85; background: #6cabdd22; padding: 6px 10px; border-radius: 8px; }
+.opp-picker { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 12px 0; }
+.roster { flex-basis: 100%; }
+.roster ul { max-height: 220px; overflow: auto; columns: 2; margin: 8px 0; padding-left: 18px; }
+.roster .num { display: inline-block; min-width: 26px; color: #6cabdd; font-weight: 700; }
+.roster .pos { opacity: .7; font-size: 12px; }
 .events li { cursor: pointer; padding: 3px 6px; }
 .events li.active { background: #6cabdd33; }
 .events li.goal { color: #facc15; font-weight: 700; }
