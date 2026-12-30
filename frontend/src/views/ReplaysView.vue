@@ -4,6 +4,7 @@ import { ref, computed, onMounted, nextTick } from 'vue'
 import { CirclePlay, Clapperboard, RotateCcw, Trophy, ExternalLink } from '@lucide/vue'
 import archive from '../assets/matches.json'
 import {recent,presetFor,opponent,score,beijing,title,matchGoals} from '../domain/matches'
+import {matchPick,noGoalText} from '../domain/replayPick'
 import type { Goal, PlayerStat, ReplayMatch } from '../types'
 import { eventName } from '../types'
 const games=ref<ReplayMatch[]>([]), game=ref<ReplayMatch>(), goal=ref<Goal>()
@@ -24,6 +25,11 @@ const statGroups=(p:PlayerStat)=>[
 function choose(m:ReplayMatch,i:number){
   if(game.value?.id!==m.id){loaded.value=false;statPlayer.value=undefined}
   game.value=m;goal.value=goals(m)[i];story.value=report(m);clip.value=i;take.value++
+}
+function pick(m:ReplayMatch){
+  if(game.value?.id!==m.id){loaded.value=false;statPlayer.value=undefined}
+  const sel=matchPick(m)
+  game.value=m;goal.value=sel.goal;story.value=report(m);clip.value=sel.clip;take.value++
 }
 const props=defineProps<{classic?:boolean}>()
 const saved=archive.filter(m=>m.category===(props.classic?'classic':'recent'))
@@ -74,20 +80,14 @@ const shot=computed(()=>{
     '--px':`${helper?passX:sx-side*7}%`,'--py':`${helper?passY:sy+dir*12}%`,
   }}
 })
-function play(m:ReplayMatch,e:Goal){story.value=undefined;game.value=m;goal.value=e;take.value++}
 async function load(){
   busy.value=true;error.value=false
   try {
     if(props.classic){select(saved[0],0);return}
     const data=await recent()
     games.value=data.results
-    const first=games.value.find(m=>report(m)||goals(m).length)
-    if(first){
-      const full=report(first)
-      if(first.official?.city&&first.official.opp&&goals(first).length)choose(first,0)
-      else if(full)select(full,0)
-      else play(first,goals(first)[0])
-    }
+    const first=games.value[0]
+    if(first)pick(first)
   }catch{error.value=true;select(saved[0],0)}finally{busy.value=false}
 }
 onMounted(load)
@@ -102,14 +102,14 @@ onMounted(load)
         <button v-if="error" @click="load">网络异常，当前为历史档案 · 重试</button>
         <section v-for="a in classic||error?saved:[]" :key="a.id">
           <small>{{metadata(a).split(' · ')[0]}}</small>
-          <h3>{{a.title}} <b>{{a.score}}</b></h3>
+          <h3><button class="match-pick" :aria-pressed="story?.id===a.id" @click="select(a,0)">{{a.title}} <b>{{a.score}}</b></button></h3>
           <button v-for="(g,i) in a.goals" :key="i" :aria-pressed="story?.id===a.id&&clip===i" @click="select(a,i)">
             <CirclePlay/>{{g.minute}} {{g.scorer}} <small>{{g.score}}</small>
           </button>
         </section>
         <section v-for="m in games" :key="m.id">
           <small>北京时间 {{beijing(m.kickoff)}} · {{m.competition}}</small>
-          <h3>{{title(m)}} <b>{{score(m)}}</b></h3>
+          <h3><button class="match-pick" :aria-pressed="game?.id===m.id" @click="pick(m)">{{title(m)}} <b>{{score(m)}}</b></button></h3>
           <small v-if="m.source_url==='https://www.mancity.com/results/mens'">曼城官网赛果 · 等待 ESPN 比赛详情</small>
           <button v-for="(g,i) in !goals(m).length?report(m)?.goals:[]" :key="i" :aria-pressed="story?.id===ids[m.external_id]&&clip===i" @click="select(report(m)!,i)">
             <CirclePlay/>{{g.minute}} {{g.scorer}} <small>{{g.team==='city'?'曼城':'对手'}}</small>
@@ -117,23 +117,27 @@ onMounted(load)
           <button v-for="(e,i) in goals(m)" :key="e.id" :aria-pressed="e===goal&&i===clip" @click="choose(m,i)">
             <CirclePlay/>{{e.minute}} {{eventName(e.participants?.[0])||'进球'}}{{e.type==='own-goal'?'（乌龙 OG）':''}}<small>{{!e.team_id?'':e.team_id==='382'?'曼城':opponent(m)}}得分</small>
           </button>
-          <small v-if="!report(m)&&!goals(m).length">{{m.city_score||m.opponent_score?'暂无进球详情':'本场无进球'}}</small>
+          <small v-if="!report(m)&&!goals(m).length">{{noGoalText(m)}}</small>
         </section>
       </aside>
-      <section v-if="filmId" ref="detail" class="viewer">
+      <section v-if="filmId||game" ref="detail" class="viewer">
         <h2>{{game?title(game):story?.title}} <strong>{{game?score(game):story?.score}}</strong></h2>
         <p class="replay-note">{{game?'北京时间 '+beijing(game.kickoff)+' · '+game.competition:story&&metadata(story)}} · 跑位与球高为示意还原</p>
         <div class="film-shell">
+          <div v-if="!filmId" class="skeleton" role="status">暂无双方阵容详情</div>
+          <template v-else>
           <div v-if="!loaded" class="skeleton" role="status">正在载入双方阵容…</div>
           <iframe :key="filmId" class="review-film" :data-feed="feed" :src="`/strategy.html?review=${filmId}#${clip}:${take}`" title="双方战术跑位示意" @load="loaded=true"/>
+          </template>
         </div>
         <div class="film-bar">
-          <button :aria-pressed="typeof clip==='number'" @click="clip=goal&&game?goals(game).indexOf(goal):typeof clip==='number'?clip:0;take++" aria-label="重新播放"><RotateCcw/>进球回放</button>
+          <button :disabled="!goal" :aria-pressed="!!goal&&typeof clip==='number'" @click="clip=goal&&game?goals(game).indexOf(goal):typeof clip==='number'?clip:0;take++" aria-label="重新播放"><RotateCcw/>进球回放</button>
           <button :aria-pressed="clip==='in'" @click="clip='in';take++">有球</button>
           <button :aria-pressed="clip==='out'" @click="clip='out';take++">无球</button>
           <RouterLink v-if="game" :to="`/studio?match=${game.external_id}`">载入首发</RouterLink>
         </div>
-        <p v-if="goal&&typeof clip==='number'">{{goal.minute}} {{eventName(goal.participants?.[0])}} {{goal.type==='own-goal'?'乌龙 OG':goal.participants?.[1]?' · 助攻 '+eventName(goal.participants[1]):''}}</p>
+        <p v-if="game&&!goals(game).length">{{noGoalText(game)}}，可查看下方媒体评论与球员赛后数据。</p>
+        <p v-else-if="goal&&typeof clip==='number'">{{goal.minute}} {{eventName(goal.participants?.[0])}} {{goal.type==='own-goal'?'乌龙 OG':goal.participants?.[1]?' · 助攻 '+eventName(goal.participants[1]):''}}</p>
         <p v-else-if="cue">{{cue.minute}} {{cue.scorer}} · {{cue.assist}}</p>
         <template v-if="story">
         <p class="analysis">{{clip==='in'?story.attack:clip==='out'?story.defend:story.note}}</p>
