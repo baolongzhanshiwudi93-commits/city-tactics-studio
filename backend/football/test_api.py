@@ -118,6 +118,26 @@ class FootballApiTests(APITestCase):
         Injury.objects.all().delete()
         self.assertFalse(self.client.get("/api/injuries/").json()["coverage_confirmed"])
 
+    def test_workbench_versions_and_limits(self):
+        url = "/api/tactics-boards/"
+        self.client.force_login(get_user_model().objects.create_user(username="editor"))
+        phases = ("BUILD_UP", "PROGRESSION", "FINAL_THIRD", "TRANSITION_ATTACK", "TRANSITION_DEFENSE", "OOP_LOW")
+        data = {"v": 2, "homeSquad": [{"id": str(i)} for i in range(11)],
+                "sixPhaseTactics": {p: {} for p in phases},
+                "drawings": [{"id": "a", "scope": "BUILD_UP", "points": [{"x": 5, "y": 20}]}]}
+        payload = {"title": "工作台", "schema_version": 2, "data": data}
+        saved = self.client.post(url, payload, format="json")
+        self.assertEqual(saved.status_code, 201, saved.data)
+        self.assertEqual(self.client.get(url).json()["count"], 0)
+        self.assertEqual(self.client.get(url+"?schema_version=2").json()["results"][0]["data"], data)
+        detail = f"{url}{saved.json()['id']}/"
+        self.assertEqual(self.client.get(detail).status_code, 404)
+        for change in ({"schema_version": 1}, {"data": {**data, "note": "字"*67000}},
+                       {"data": {**data, "drawings": [{}]}}, {"data": {**data, "homeSquad": []}}):
+            self.assertEqual(self.client.post(url, {**payload, **change}, format="json").status_code, 400)
+        self.client.force_login(get_user_model().objects.create_user(username="visitor"))
+        self.assertEqual(self.client.delete(detail+"?schema_version=2").status_code, 404)
+
     def test_boards_are_private_and_validate_payload(self):
         owner = get_user_model().objects.create_user(username="one")
         other = get_user_model().objects.create_user(username="two")

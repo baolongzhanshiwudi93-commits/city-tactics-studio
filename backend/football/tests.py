@@ -138,6 +138,8 @@ class SyncTests(TestCase):
         with self.assertRaises(ValueError):
             parse_lineup(page, players+[Player(name_en="Other F", external_id="20")], now+timedelta(hours=1))
 
+    @patch("football.services.media.refresh_media", new=lambda now: [])
+    @patch("football.services.opponents.collect", new=lambda: {"ca_coverage": 1})
     @patch("football.services.feeds.ratings", side_effect=OSError)
     def test_feed_failure_retries_once_and_preserves_data(self, read):
         from .models import FeedSnapshot
@@ -149,7 +151,7 @@ class SyncTests(TestCase):
         refresh(retry_only=True)
         self.assertEqual(refresh(retry_only=True), [])
         self.assertEqual(read.call_count, 2)
-        self.assertEqual(FeedSnapshot.objects.get().data, {"saved": 1})
+        self.assertEqual(FeedSnapshot.objects.get(key="ratings").data, {"saved": 1})
 
     def test_absence_belongs_to_matching_team_and_game(self):
         match = Match.objects.create(source="espn", external_id="7", kickoff=timezone.now()+timedelta(days=1),

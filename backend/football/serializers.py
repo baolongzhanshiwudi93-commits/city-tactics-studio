@@ -61,7 +61,7 @@ class BoardSerializer(serializers.ModelSerializer):
     squad = serializers.PrimaryKeyRelatedField(
         queryset=Squad.objects.exclude(match__source="demo"), allow_null=True, required=False,
     )
-    schema_version = serializers.IntegerField(min_value=1, max_value=1, default=1)
+    schema_version = serializers.IntegerField(min_value=1, max_value=2, default=1)
 
     class Meta:
         model = TacticsBoard
@@ -71,6 +71,31 @@ class BoardSerializer(serializers.ModelSerializer):
     def validate_data(self, value):
         if not isinstance(value, dict):
             raise serializers.ValidationError("战术板数据必须是 JSON 对象。")
-        if len(json.dumps(value, ensure_ascii=False).encode("utf-8")) > 200_000:
-            raise serializers.ValidationError("战术数据过大。")
+        if len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 200_000:
+            raise serializers.ValidationError("战术超过 200 KB，请导出 JSON 在本机保留完整方案。")
         return value
+
+    def validate(self, attrs):
+        data = attrs["data"]
+        if attrs["schema_version"] == 1:
+            if data.get("v") == 2:
+                raise serializers.ValidationError({"data": "工作台方案需要版本 2。"})
+            return attrs
+        # 旧客户端不理解工作台的六阶段文档。
+        phases = {"BUILD_UP", "PROGRESSION", "FINAL_THIRD", "TRANSITION_ATTACK", "TRANSITION_DEFENSE", "OOP_LOW"}
+        squad, drawings = data.get("homeSquad"), data.get("drawings")
+        tactics = data.get("sixPhaseTactics")
+        if (data.get("v") != 2 or not isinstance(squad, list) or len(squad) != 11
+                or not all(isinstance(p, dict) and isinstance(p.get("id"), str) for p in squad)
+                or len({p["id"] for p in squad}) != 11
+                or not isinstance(tactics, dict) or not phases.issubset(tactics)
+                or not isinstance(drawings, list)):
+            raise serializers.ValidationError({"data": "工作台阵容或阶段数据不完整。"})
+        for item in drawings:
+            if (not isinstance(item, dict) or not isinstance(item.get("id"), str)
+                    or item.get("scope") not in (*phases, "lineup")
+                    or not isinstance(item.get("points"), list) or not item["points"]
+                    or not all(isinstance(p, dict) and all(type(p.get(k)) in (float, int)
+                               and 0 <= p[k] <= 100 for k in ("x", "y")) for p in item["points"])):
+                raise serializers.ValidationError({"data": "图形坐标或阶段无效。"})
+        return attrs

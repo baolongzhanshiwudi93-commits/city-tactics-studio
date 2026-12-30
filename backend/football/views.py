@@ -213,7 +213,10 @@ class BoardViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Crea
     pagination_class = ListPagination
 
     def get_queryset(self):
-        boards = TacticsBoard.objects.filter(owner=self.request.user).order_by("-updated_at", "-pk")
+        version = self.request.query_params.get("schema_version", "1")
+        if version not in ("1", "2"):
+            raise serializers.ValidationError({"schema_version": "不支持的战术版本。"})
+        boards = TacticsBoard.objects.filter(owner=self.request.user, schema_version=int(version)).order_by("-updated_at", "-pk")
         squad = self.request.query_params.get("squad")
         if squad is not None:
             if not squad.isdecimal() or len(squad) > 18:
