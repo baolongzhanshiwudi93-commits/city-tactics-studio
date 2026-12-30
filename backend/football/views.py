@@ -1,5 +1,9 @@
 """数据仅供读取，个人战术板使用 Django 登录会话。"""
+import re
+from datetime import timedelta
+
 from django.db.models import Prefetch
+from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from rest_framework import filters, mixins, serializers, viewsets
@@ -36,13 +40,66 @@ class SquadViewSet(PublicViewSet):
 
     @action(detail=False, methods=["get"])
     def updates(self, request):
-        """公开成功时间和计划窗口，不公开内部报错或配置。"""
-        result = {s.source: {"success": s.last_success, "due": s.next_check, "failed": bool(s.last_error)}
-                  for s in SyncState.objects.filter(source__in=["espn", "feeds", "scheduler"])}
-        result["ratings"] = FeedSnapshot.objects.filter(pk="ratings").values_list("checked_at", flat=True).first()
-        result["instagram"] = FeedSnapshot.objects.filter(pk__startswith="ins:").order_by(
+        """公开成功时间、计划窗口与逾期状态；报错只给类别，不公开内部细节或配置。"""
+        now = timezone.now()
+        states = {s.source: s for s in SyncState.objects.filter(
+            source__in=["espn", "feeds", "scheduler", "instagram"])}
+
+        def category(raw):
+            if not raw:
+                return None
+            known = {"press": "press", "ratings": "ratings", "media": "media",
+                         "player-stats": "player-stats", "ins": "instagram"}
+            parts = []
+            for token in raw.split(","):
+                token = token.strip()
+                if re.fullmatch(r"[A-Za-z]+(Error|Exception|Timeout)", token) or token == "unauthorized":
+                    parts.append(token)
+                elif token.split(":")[0] in known:
+                    parts.append(known[token.split(":")[0]])
+                elif token in known:
+                    parts.append(token)
+                else:
+                    parts.append("source-failure")
+            return ", ".join(dict.fromkeys(parts))
+
+        def run_info(state, due=None):
+            due = due if due is not None else (state.next_check if state else None)
+            overdue_minutes = max(0, int((now - due).total_seconds() // 60)) if due else 0
+            return {"success": state.last_success if state else None, "due": due,
+                    "failed": bool(state and state.last_error),
+                    "error_category": category(state.last_error) if state else None,
+                    # overdue 指已逾期超过 75 分钟；overdue_minutes 给出实际逾期分钟数。
+                    "overdue": overdue_minutes > 75, "overdue_minutes": overdue_minutes}
+
+        espn, feeds = states.get("espn"), states.get("feeds")
+        scheduler_due = min((d for d in (espn.next_check if espn else None,
+                                         feeds.next_check if feeds else None) if d), default=None)
+        result = {"espn": run_info(espn), "feeds": run_info(feeds),
+                  "scheduler": run_info(states.get("scheduler"), due=scheduler_due)}
+        ratings_at = FeedSnapshot.objects.filter(pk="ratings").values_list("checked_at", flat=True).first()
+        ratings_due = ratings_at + timedelta(days=7) if ratings_at else None
+        ratings_overdue = max(0, int((now - ratings_due).total_seconds() // 60)) if ratings_due else 0
+        result["ratings"] = {
+            "success": ratings_at, "checked_at": ratings_at, "due": ratings_due,
+            "failed": bool(feeds and "ratings" in [t.strip() for t in feeds.last_error.split(",")]),
+            "error_category": "ratings" if feeds and "ratings" in feeds.last_error else None,
+            "overdue": ratings_overdue > 75, "overdue_minutes": ratings_overdue}
+        instagram_at = FeedSnapshot.objects.filter(pk__startswith="ins:").order_by(
             "-checked_at").values_list("checked_at", flat=True).first()
-        return Response(result)
+        instagram_state = states.get("instagram")
+        # authorized 只回布尔/未知，不回任何 env 值；无记录时为 null 表示尚未确认。
+        result["instagram"] = {
+            "success": instagram_at, "checked_at": instagram_at, "due": None,
+            "authorized": None if instagram_state is None else instagram_state.last_error != "unauthorized",
+            "failed": bool(instagram_state and instagram_state.last_error
+                           and instagram_state.last_error != "unauthorized"),
+            "error_category": category(instagram_state.last_error) if instagram_state else None,
+            "overdue": False, "overdue_minutes": 0}
+        response = Response(result)
+        # 状态真值与云端到期预检都不能读到缓存的旧窗口。
+        response["Cache-Control"] = "no-store"
+        return response
 
     @action(detail=False, methods=["get"])
     def current(self, request):

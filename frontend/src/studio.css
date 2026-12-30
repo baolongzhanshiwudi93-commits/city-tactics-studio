@@ -439,3 +439,6 @@ mark{background:#fbbd6255;color:inherit;border-radius:2px;padding:0 1px}
   .bottom-bar a span{font-size:9px}
   .brand strong{font-size:13px}
 }
+
+.cred-meta{padding:6px 14px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--rule);background:var(--panel)}
+.cred-meta ul{margin:4px 0 0;padding-left:16px;line-height:1.6}

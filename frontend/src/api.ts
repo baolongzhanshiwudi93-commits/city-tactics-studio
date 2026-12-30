@@ -29,13 +29,14 @@ async function fetchOnce<T>(path: string): Promise<T> {
     return await response.json() as T
   } finally { window.clearTimeout(timer) }
 }
-export async function getJson<T>(path: string, retries = 2): Promise<T> {
+export interface JsonMeta<T> { data: T; stale: boolean; cachedAt: number | null }
+export async function getJsonMeta<T>(path: string, retries = 2): Promise<JsonMeta<T>> {
   let lastError: unknown
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       const data = await fetchOnce<T>(path)
       writeCache(path, data)
-      return data
+      return { data, stale: false, cachedAt: null }
     } catch (e) {
       lastError = e
       if (e instanceof ApiError && e.status === 404) break
@@ -45,7 +46,10 @@ export async function getJson<T>(path: string, retries = 2): Promise<T> {
   const cached = readCache<T>(path)
   if (cached) {
     window.dispatchEvent(new CustomEvent<CacheMeta>('city-api-cache', { detail: { path, at: cached.at } }))
-    return cached.data
+    return { data: cached.data, stale: true, cachedAt: cached.at }
   }
   throw lastError
+}
+export async function getJson<T>(path: string, retries = 2): Promise<T> {
+  return (await getJsonMeta<T>(path, retries)).data
 }

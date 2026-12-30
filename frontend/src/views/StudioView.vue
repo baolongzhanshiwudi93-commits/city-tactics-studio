@@ -11,11 +11,12 @@ import { getJson } from '../api'
 import { phases, playerName, positionName, presets } from '../types'
 import { shapes } from '../domain/tactics'
 import { reviewTactics } from '../domain/review'
-import { predictionBadge, highlightParts } from '../domain/ux'
+import { predictionBadge, highlightParts, predictionCompleteness, seasonLabel } from '../domain/ux'
 import { opponent, beijing, reserves } from '../domain/matches'
 import TacticsPitch from '../components/TacticsPitch.vue'
 import PlayerAvatar from '../components/PlayerAvatar.vue'
 import BoardLibrary from '../components/BoardLibrary.vue'
+import AsyncState from '../components/AsyncState.vue'
 const props = defineProps<{forecast?:boolean}>()
 const s = useStudioStore()
 const { display:b, squad:q } = storeToRefs(s)
@@ -34,6 +35,9 @@ function copy(){
 const tab = ref<'xi'|'bench'|'team'|'out'>('xi')
 const onlyInjured = ref(false)
 const badge = computed(()=>predictionBadge({reference:s.reference, press:s.press?.publisher, official:!!q.value?.official?.city}))
+const completeness = computed(()=>b.value && q.value ? predictionCompleteness({
+  xiCount:b.value.xi.length, benchCount:bench.value.length,
+  officialPublished:!!q.value.official?.city, pressCount:q.value.press_predictions?.length||0}) : [])
 const shaping = ref(false)
 function changeFormation(e: Event){ shaping.value=true; const v=(e.target as HTMLSelectElement).value; requestAnimationFrame(()=>{ s.formation(v); shaping.value=false }) }
 const query = ref(''), pos = ref(''), panel = ref('pitch')
@@ -164,11 +168,14 @@ onBeforeUnmount(()=>{stop();document.removeEventListener('fullscreenchange',sync
       <button v-if="!s.reference&&b" title="我的战术" @click="dialog?.open()"><FolderOpen/>保存</button>
       <button class="icon" title="重新读取阵容" aria-label="重新读取阵容" :disabled="s.loading||playing" @click="s.load()"><RefreshCw/></button>
     </div>
-    <div v-if="s.error||q?.sync_failed" class="warning" role="alert">{{s.error||'同步未成功，当前为上次可用名单。'}}
-      <button @click="s.load()">重试</button><RouterLink v-if="forecast" to="/studio">玩家自定义</RouterLink></div>
+    <AsyncState v-if="s.error" state="error" :message="s.error" @retry="s.load()">
+      <RouterLink v-if="forecast" to="/studio">玩家自定义</RouterLink></AsyncState>
+    <div v-else-if="q?.sync_failed" class="warning" role="alert">同步未成功，当前为上次可用名单。
+      <button @click="s.load()">重试</button></div>
     <div v-else-if="updateReady" class="warning" role="status">有新的比赛数据<button :disabled="playing" @click="s.load()">更新阵容</button></div>
     <div v-if="s.notice" class="toast" role="status">{{s.notice}}<button aria-label="关闭" @click="s.notice=''"><X/></button></div>
-    <div v-if="s.loading" class="skeleton" role="status" aria-label="正在读取阵容">正在读取阵容…网络慢时会自动重试，失败将显示缓存数据。</div>
+    <AsyncState v-if="s.loading" state="loading" title="正在读取阵容…"
+      message="网络慢时会自动重试，失败将显示缓存数据并标注。" />
     <template v-else-if="b && cfg && q">
       <div class="mobile-tabs seg">
         <button v-for="(name,id) in {squad:'阵容',pitch:'球场',tactics:'战术'}" :key="id" :aria-pressed="panel===id" @click="panel=id">{{name}}</button>
@@ -195,13 +202,20 @@ onBeforeUnmount(()=>{stop();document.removeEventListener('fullscreenchange',sync
               <RouterLink :to="{path:'/team',query:{player:playerName(p)}}" class="icon" :aria-label="`${playerName(p)} 能力卡`" title="能力卡"><IdCard/></RouterLink>
               <button v-if="tab==='xi'&&!s.reference" :disabled="playing" class="icon" :aria-label="`换下 ${playerName(p)}`" title="换下" @click="replace(p.id)"><ArrowLeftRight/></button>
             </div>
-            <div v-if="!list.length" class="empty-state"><p>没有符合条件的球员</p><small>试试清空搜索或切换位置/名单筛选。</small><button @click="query='';pos='';onlyInjured=false">清空筛选</button></div>
+            <AsyncState v-if="!list.length" state="empty" title="没有符合条件的球员"
+              message="试试清空搜索或切换位置/名单筛选。">
+              <button @click="query='';pos='';onlyInjured=false">清空筛选</button></AsyncState>
           </div>
           <label class="layer injury-filter">仅看伤停<input role="switch" type="checkbox" v-model="onlyInjured"/></label>
           <small class="medical">{{absences.length?absences.map(i=>`${playerName(i.player)} · ${i.doubtful?'出战存疑':'预计缺阵'}`).join('，'):'暂无已确认伤停记录'}} · 伤停信息可能不完整，不代表全员健康</small>
         </aside>
         <section class="arena">
           <div class="cred-badge" :data-tone="badge.tone" role="status">{{badge.label}}<small v-if="s.reference&&s.press">来源 {{s.press.publisher}} · {{s.press.published}}，站位为示意，以官方名单为准</small><small v-else-if="s.reference">依据近期首发与已知伤停推算，并非官方名单</small></div>
+          <div class="cred-meta">
+            <small>来源 {{q.match.source==='espn'?'ESPN':'本站存档'}} · {{seasonLabel(q.match.kickoff)}} · {{q.match.competition}}
+              · 名单记录 {{beijing(q.captured_at)}}（北京时间）· {{q.official?.city?'官方首发已确认':'官方首发未确认'}}</small>
+            <ul v-if="forecast"><li v-for="line in completeness" :key="line">{{line}}</li></ul>
+          </div>
           <div v-if="s.reference" class="phasebar press-picker">
             <select v-model="s.sourceIndex" aria-label="预测来源">
               <option v-for="(p,i) in q.press_predictions" :key="p.publisher" :value="i">{{p.publisher}}</option>

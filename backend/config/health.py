@@ -18,4 +18,7 @@ def health(request):
             ready = cursor.fetchone() == (1,)
     except DatabaseError:
         ready = False
-    return Response({"database": ready}, status=200 if ready else 503)
+    # 只回数据库引擎类别（如 postgresql），不猜云服务供应商、不暴露连接信息。
+    vendor = connection.vendor if isinstance(connection.vendor, str) else ""
+    return Response({"database": ready, "database_engine": vendor},
+                    status=200 if ready else 503)

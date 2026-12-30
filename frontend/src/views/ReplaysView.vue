@@ -7,6 +7,8 @@ import {recent,presetFor,opponent,score,beijing,title,matchGoals} from '../domai
 import {matchPick,noGoalText} from '../domain/replayPick'
 import type { Goal, PlayerStat, ReplayMatch } from '../types'
 import { eventName } from '../types'
+import AsyncState from '../components/AsyncState.vue'
+import { seasonLabel } from '../domain/ux'
 const games=ref<ReplayMatch[]>([]), game=ref<ReplayMatch>(), goal=ref<Goal>()
 const loaded=ref(false)
 const feed=computed(()=>JSON.stringify({results:games.value.map(m=>presetFor(m)).filter(Boolean)}))
@@ -97,11 +99,14 @@ onMounted(load)
 <template>
   <main class="replays">
     <h1><Trophy v-if="classic"/><Clapperboard v-else/>{{classic?'经典回顾':'近期回顾'}} <small>{{classic?'战术档案':'最近 10 场 · ESPN'}}</small></h1>
-    <div v-if="busy" class="skeleton"></div>
-    <div v-else-if="!classic&&!games.length&&!error" class="empty-state"><p>暂无完赛记录</p><small>云端同步后这里会出现最近比赛，可先去自由推演排一套战术。</small><RouterLink to="/studio">去自由推演</RouterLink></div>
+    <AsyncState v-if="busy" state="loading" title="正在读取比赛记录…" />
+    <AsyncState v-else-if="!classic&&!games.length&&!error" state="empty" title="暂无完赛记录"
+      message="云端同步后这里会出现最近比赛，可先去自由推演排一套战术。">
+      <RouterLink to="/studio">去自由推演</RouterLink></AsyncState>
     <template v-else>
       <aside @click="reveal">
-        <button v-if="error" @click="load">网络异常，当前为历史档案 · 重试</button>
+        <AsyncState v-if="error" state="stale" title="网络异常，当前为历史档案"
+          message="近期比赛数据暂时无法读取，历史档案仍可查看。" @retry="load" />
         <section v-for="a in classic||error?saved:[]" :key="a.id">
           <small>{{metadata(a).split(' · ')[0]}}</small>
           <h3><button class="match-pick" :aria-pressed="story?.id===a.id" @click="select(a,0)">{{a.title}} <b>{{a.score}}</b></button></h3>
@@ -124,7 +129,7 @@ onMounted(load)
       </aside>
       <section v-if="filmId||game" ref="detail" class="viewer">
         <h2>{{game?title(game):story?.title}} <strong>{{game?score(game):story?.score}}</strong></h2>
-        <p class="replay-note">{{game?'北京时间 '+beijing(game.kickoff)+' · '+game.competition:story&&metadata(story)}} · 跑位与球高为示意还原</p>
+        <p class="replay-note">{{game?'北京时间 '+beijing(game.kickoff)+' · '+seasonLabel(game.kickoff)+' · '+game.competition+' · 来源 ESPN':story&&metadata(story)+' · 历史记录'}} · 跑位与球高为示意还原</p>
         <div class="film-shell">
           <div v-if="!filmId" class="skeleton" role="status">暂无双方阵容详情</div>
           <template v-else>
@@ -155,12 +160,12 @@ onMounted(load)
                 <a :href="a.url" target="_blank" rel="noopener">{{a.title}} <ExternalLink/></a>
                 <p v-if="a.summary">{{a.summary}}</p>
               </article>
-              <small>标题与摘要来自媒体公开 RSS，点击阅读原文。</small>
+              <small>标题与摘要来自媒体公开 RSS，点击阅读原文。{{game.media?.checked_at?' · 同步于 '+beijing(game.media.checked_at)+'（北京时间）':''}}</small>
             </template>
-            <p v-else>暂无媒体评论，赛后云端同步会自动补抓。</p>
+            <AsyncState v-else state="empty" title="暂无媒体评论" message="赛后云端同步会自动补抓。" />
           </section>
           <section class="player-stats" aria-label="球员赛后数据">
-            <h3>球员赛后数据 <small>本站评分 · 数据 ESPN</small></h3>
+            <h3>球员赛后数据 <small>本站评分 · 数据 ESPN{{game.player_stats?.checked_at?' · 同步于 '+beijing(game.player_stats.checked_at):''}}</small></h3>
             <template v-if="game.player_stats?.sides?.city?.players?.length">
               <div v-for="side in game.is_home?(['city','opp'] as const):(['opp','city'] as const)" :key="side">
                 <h4>{{side==='city'?'曼城':opponent(game)}}</h4>
@@ -182,7 +187,7 @@ onMounted(load)
                 <small>ESPN 不提供每名球员的传球、触球、关键传球等数据，故不显示；本站评分为规则计算，非媒体评分。</small>
               </article>
             </template>
-            <p v-else>暂无球员数据，赛后云端同步会自动补抓。</p>
+            <AsyncState v-else state="empty" title="暂无球员数据" message="赛后云端同步会自动补抓。" />
           </section>
           <a class="classic-link" :href="`https://www.espn.com/soccer/match/_/gameId/${game.external_id}`" target="_blank" rel="noopener">ESPN <ExternalLink/></a>
           <details v-for="side in game.is_home?(['city','opp'] as const):(['opp','city'] as const)" :key="side">

@@ -9,6 +9,7 @@ export const useHealthStore = defineStore('health', () => {
   const status = ref<'checking' | 'ready' | 'database-down' | 'offline'>('checking')
   const checking = ref(false)
   const checkedAt = ref('')
+  const databaseEngine = ref('')
 
   async function check() {
     if (checking.value) return
@@ -21,6 +22,7 @@ export const useHealthStore = defineStore('health', () => {
         signal: controller.signal, headers: { Accept: 'application/json' },
       })
       const data = await response.json()
+      databaseEngine.value = typeof data.database_engine === 'string' ? data.database_engine : ''
       if (response.ok && data.database === true) status.value = 'ready'
       else if (response.status === 503 && data.database === false) status.value = 'database-down'
       else status.value = 'offline'
@@ -32,5 +34,5 @@ export const useHealthStore = defineStore('health', () => {
       checking.value = false
     }
   }
-  return { status, checking, checkedAt, check }
+  return { status, checking, checkedAt, databaseEngine, check }
 })

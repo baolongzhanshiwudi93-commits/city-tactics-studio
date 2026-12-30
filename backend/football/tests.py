@@ -116,10 +116,12 @@ class SyncTests(TestCase):
                              competition="Cup", opponent_en="Test", is_home=False)
         self.assertEqual(sync.next_check("espn", morning - timedelta(minutes=1)), morning)
         self.assertEqual(sync.next_check("espn", morning), morning + timedelta(minutes=45))
-        self.assertEqual(sync.next_check("espn", morning+timedelta(hours=1)), morning + timedelta(minutes=100))
-        self.assertEqual(sync.next_check("espn", morning+timedelta(hours=2)), morning + timedelta(hours=4, minutes=15))
+        # T-60 起官方首发未齐时 15 分钟重试，不再等到 T-20 或赛后窗口。
+        self.assertEqual(sync.next_check("espn", morning+timedelta(hours=1)), morning + timedelta(minutes=75))
+        self.assertEqual(sync.next_check("espn", morning+timedelta(hours=2)), morning + timedelta(hours=2, minutes=15))
         self.assertEqual(sync.next_check("espn", morning-timedelta(hours=2)), morning-timedelta(hours=1))
-        self.assertEqual(sync.next_check("espn", morning+timedelta(hours=5)), morning+timedelta(hours=7))
+        # 赛后 300 分钟内首发仍缺失同样保持重试，超过后才回到每日窗口。
+        self.assertEqual(sync.next_check("espn", morning+timedelta(hours=5)), morning+timedelta(hours=5, minutes=15))
         self.assertEqual(sync.next_check("espn", morning+timedelta(hours=7)), morning+timedelta(days=1))
 
     def test_media_window_and_name_resolution(self):

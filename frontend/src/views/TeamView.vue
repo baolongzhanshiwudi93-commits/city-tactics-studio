@@ -7,7 +7,8 @@ import { getJson } from '../api'
 import { playerName, positionName } from '../types'
 import type { Page, Player, Injury, Squad } from '../types'
 import {reserves} from '../domain/matches'
-import {highlightParts} from '../domain/ux'
+import {highlightParts, archiveLoans} from '../domain/ux'
+import AsyncState from '../components/AsyncState.vue'
 import roster from '../assets/profiles.json'
 
 type Group = { title:string; items:{label:string;value:number|null;max:number}[] }
@@ -34,6 +35,7 @@ watch(()=>route.query.player,openRequested)
 const tab=ref<'squad'|'loans'|'ins'>('squad'), search=ref(''), position=ref('')
 const feeds=ref<Record<string,{data:Record<string,unknown>;checked_at:string}>>({})
 const warning=ref('')
+const loading=ref(true)
 const avatarFiles=import.meta.glob('../assets/players/*.{jpg,png,webp}',{eager:true,import:'default'}) as Record<string,string>
 const pic=(name:string)=>avatarFiles[`../assets/players/${name}.jpg`]||''
 const norm=(s:string)=>s.normalize('NFKD').toLowerCase().replace(/[^a-z]/g,'')
@@ -64,6 +66,7 @@ const onlineRating=()=>{
   }
 }
 async function load(){
+  loading.value=true; warning.value=''
   const [players,profiles,medical,forecast]=await Promise.allSettled([
     getJson<Page<Player>>('players/?page_size=100'),getJson<Record<string,{data:Record<string,unknown>;checked_at:string}>>('players/profiles/'),
     getJson<Page<Injury>>('injuries/?page_size=100'),getJson<Squad>('squad/current/?kind=predicted')
@@ -83,10 +86,11 @@ async function load(){
       return {...base,position:p.position,number:p.number??0,loan:'',group,
         availability:injury?(injury.doubtful?'出战存疑':'预计缺阵'):''}
     })
-    cards.value=[...current,...archive.players.filter(p=>p.loan&&!current.some(c=>c.name===p.name))]
+    cards.value=[...current,...archiveLoans(archive.players,current.map(c=>c.english))]
   }else warning.value='名单暂时不可用，显示已存档阵容。'
   if(profiles.status==='fulfilled'){feeds.value=profiles.value;onlineRating()}
-  else warning.value='在线更新检查失败，显示最近保存的球员资料。'
+  else if(!warning.value)warning.value='在线更新检查失败，显示最近保存的球员资料。'
+  loading.value=false
   openRequested()
 }
 onMounted(load)
@@ -97,7 +101,10 @@ onMounted(load)
       <div class="feed-status"><Activity/><span>比赛与名单每日同步</span>
         <span>FM27 能力核对 {{feeds.ratings?date(feeds.ratings.checked_at):archive.checked}}</span></div>
     </div>
-    <p v-if="warning" class="warning">{{warning}}</p>
+    <AsyncState v-if="loading" state="loading" title="正在核对最新名单…"
+      :message="`当前先显示存档阵容 · ${archive.checked} 核对`" />
+    <AsyncState v-else-if="warning" state="stale" :message="warning" @retry="load" />
+    <small>一线队名单来源 ESPN 每日同步 · 球员档案 {{archive.checked}} 核对 · 外租名单为档案记录，以俱乐部公告为准</small>
     <nav class="team-tabs" aria-label="球员资料">
       <button :aria-pressed="tab==='squad'" @click="tab='squad'">一线队 <b>{{cards.length-loans.length}}</b></button>
       <button :aria-pressed="tab==='loans'" @click="tab='loans'">外租 <b>{{loans.length}}</b></button>
@@ -124,7 +131,9 @@ onMounted(load)
           <small v-else>{{p.loan||p.english}}</small></span>
         <span class="overall"><b>{{p.ovr||'—'}}</b><small>{{p.pos}}</small></span>
       </button>
-      <div v-if="!visible.length" class="empty-state"><p>没有符合条件的球员</p><small>试试清空搜索或筛选；伤停信息可能不完整，无记录不代表全员健康。</small><button @click="search='';position='';selection='';onlyInjured=false">清空筛选</button></div>
+      <AsyncState v-if="!visible.length" state="empty" title="没有符合条件的球员"
+        message="试试清空搜索或筛选；伤停信息可能不完整，无记录不代表全员健康。">
+        <button @click="search='';position='';selection='';onlyInjured=false">清空筛选</button></AsyncState>
     </div>
     <dialog ref="dialog" class="profile-dialog" aria-labelledby="profile-name" @click.self="dialog?.close()" @close="close">
       <article v-if="selected" class="profile">
