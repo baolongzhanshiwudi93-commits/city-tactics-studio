@@ -1,12 +1,17 @@
 // MatchContext 是唯一持久化文档。仅在球场交互时投影为原有数字 ID 的 Board。
-import { BOARD_PHASE_MAP, defaultContext, phasePosition, SIX_PHASES, type MatchContextState, type SquadPlayer } from './matchContext.ts'
+import { BOARD_PHASE_MAP, defaultContext, phasePosition, SIX_PHASES, type MatchContextState, type SquadPlayer, type BoardUiState, type SixPhase, type PitchPos } from './matchContext.ts'
 import { clone, slots } from './tactics.ts'
 import { applyShare, sharePayload, type SharePayload } from './share.ts'
 import { readDrawing, validPoint } from './drawing.ts'
 import type { Board, Entry, Phase } from '../types'
 
-export const emptyUi=()=>({layers:{lanes:false,routes:false,block:false},motion:{follow:true,strength:65,opponent:false},
-  settings:{},ball:{x:50,y:51}})
+export const emptyUi=():BoardUiState=>({layers:{lanes:false,routes:false,block:false},motion:{follow:true,strength:65,opponent:false},
+  settings:{},ball:{x:50,y:51},phaseBalls:{}})
+const ballDefaults:Record<SixPhase,PitchPos>={
+  BUILD_UP:{x:38,y:80},PROGRESSION:{x:50,y:51},FINAL_THIRD:{x:68,y:22},
+  TRANSITION_DEFENSE:{x:64,y:32},OOP_LOW:{x:34,y:65},TRANSITION_ATTACK:{x:47,y:42}
+}
+export const phaseBall=(ui:BoardUiState,phase:SixPhase)=>({...ui.phaseBalls?.[phase]??ballDefaults[phase]})
 export function restoreDocument(raw:SharePayload){
   const fail=()=>{throw Error('工作台文档格式或版本不兼容')}
   if(!raw||![1,2,undefined].includes(raw.v)||raw.homeSquad?.length!==11||!Array.isArray(raw.homeBench??[]))fail()
@@ -27,6 +32,25 @@ export function restoreDocument(raw:SharePayload){
   ui.settings??={}
   if(!ui.layers||!ui.motion||!validPoint(ui.ball)||!Number.isFinite(ui.motion.strength)||
     !Array.isArray(ctx.subPlans)||ctx.subPlans.some(p=>!p||!Number.isFinite(p.minute)))fail()
+  ui.phaseBalls??={[ctx.activePhase]:{...ui.ball}}
+  if(typeof ui.phaseBalls!=='object'||Array.isArray(ui.phaseBalls)||
+    Object.entries(ui.phaseBalls).some(([key,p])=>!scopes.includes(key as SixPhase)||!validPoint(p))||
+    (ui.planName!=null&&(typeof ui.planName!=='string'||ui.planName.length>30)))fail()
+  if(ui.frames!==undefined){
+    const ids=new Set(ctx.homeSquad.map(p=>p.id))
+    if(!Array.isArray(ui.frames)||ui.frames.length>60)fail()
+    for(const f of ui.frames){
+      if(!f||typeof f.id!=='string'||!f.id||!scopes.includes(f.key)||
+        typeof f.label!=='string'||!f.label.trim()||f.label.length>30||
+        !Number.isFinite(f.duration)||f.duration<.5||f.duration>15||
+        !validPoint(f.ball)||!['ground','low','high'].includes(f.flight)||
+        !f.positions||Array.isArray(f.positions)||Object.keys(f.positions).length!==11||
+        !ctx.homeSquad.every(p=>validPoint(f.positions[p.id]))||
+        !f.bends||typeof f.bends!=='object'||Array.isArray(f.bends)||
+        Object.entries(f.bends).some(([id,v])=>(id!=='$ball'&&!ids.has(id))||!Number.isFinite(v)||Math.abs(v)>1))fail()
+    }
+    if(new Set(ui.frames.map(f=>f.id)).size!==ui.frames.length)fail()
+  }
   for(const points of [ctx.homePositions,...scopes.map(k=>ctx.sixPhaseTactics[k].positions)]){
     if(!points||typeof points!=='object'||Array.isArray(points)||!Object.values(points).every(validPoint))fail()
   }
@@ -49,7 +73,7 @@ export function projection(ctx:MatchContextState):Board {
   }
   return {xi:ctx.homeSquad.map(entry),bench:[],formation:ctx.homeFormation,positions,
     phase:Object.keys(BOARD_PHASE_MAP).find(k=>BOARD_PHASE_MAP[k]===ctx.activePhase)! as Phase,
-    anchors:{},motion:{...ui.motion},layers:{...ui.layers},ball:{...ui.ball},settings:ui.settings as Board['settings']}
+    anchors:{},motion:{...ui.motion},layers:{...ui.layers},ball:phaseBall(ui,ctx.activePhase),settings:ui.settings as Board['settings']}
 }
 
 // 历史只存完成操作的快照，不包含模拟时间线和资源地址。

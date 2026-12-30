@@ -165,8 +165,10 @@ onBeforeUnmount(()=>{stop();document.removeEventListener('fullscreenchange',sync
       <RouterLink v-else to="/studio" class="lab-link"><PencilRuler/>自由推演</RouterLink>
       <div v-if="q" class="fixture"><strong>{{q.match.is_home?'曼城':rival}}</strong><b>VS</b>
         <strong>{{q.match.is_home?rival:'曼城'}}</strong><small>北京时间 {{date}}</small></div>
-      <button v-if="!s.reference&&b" title="我的战术" @click="dialog?.open()"><FolderOpen/>保存</button>
-      <button class="icon" title="重新读取阵容" aria-label="重新读取阵容" :disabled="s.loading||playing" @click="s.load()"><RefreshCw/></button>
+      <div class="match-actions">
+        <button v-if="!s.reference&&b" title="我的战术" @click="dialog?.open()"><FolderOpen/>保存</button>
+        <button class="icon" title="重新读取阵容" aria-label="重新读取阵容" :disabled="s.loading||playing" @click="s.load()"><RefreshCw/></button>
+      </div>
     </div>
     <AsyncState v-if="s.error" state="error" :message="s.error" @retry="s.load()">
       <RouterLink v-if="forecast" to="/studio">玩家自定义</RouterLink></AsyncState>

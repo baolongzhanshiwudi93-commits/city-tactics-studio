@@ -2,7 +2,7 @@
 // 独立工作台：只在首次进入或用户明确导入时读取预测。
 import {computed,ref,reactive,watch,onMounted,onBeforeUnmount} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
-import {Undo2,Redo2,Save,Share2,Play,Maximize2,Download,Upload,RefreshCw,Users,SlidersHorizontal,
+import {Undo2,Redo2,Save,Share2,Play,Clapperboard,Maximize2,Download,Upload,RefreshCw,Users,SlidersHorizontal,
   ChartNoAxesCombined,PenTool,X,ArrowLeft,ArrowLeftRight,Search,Trash2,ChevronDown} from '@lucide/vue'
 import {playerName,presets,type Preset,type Squad,type Board} from '../types'
 import {assign,clone,family,newBoard,shapes,simulation,slots,validateBoard,phasePoints} from '../domain/tactics'
@@ -14,6 +14,8 @@ import BoardLibrary from '../components/BoardLibrary.vue'
 import PitchDrawingLayer from '../components/PitchDrawingLayer.vue'
 import DrawingTools from '../components/DrawingTools.vue'
 import WorkbenchSimulation from '../components/WorkbenchSimulation.vue'
+import PhaseRehearsal from '../components/PhaseRehearsal.vue'
+import WorkbenchGuide from '../components/WorkbenchGuide.vue'
 import {exportPitch,download} from '../domain/exportPitch'
 import { getJson } from '../api'
 import TacticsPitch from '../components/TacticsPitch.vue'
@@ -77,6 +79,16 @@ const awayEleven=computed(()=>{
   return starters.map(p=>p??pool.shift()).filter((p):p is OppPlayer=>!!p)
 })
 const route=useRoute(),router=useRouter(),ready=ref(false),preview=ref(false),sim=ref(false)
+const rehearsal=ref(false)
+const guide=ref<InstanceType<typeof WorkbenchGuide>>()
+defineExpose({openHelp(){
+  drawer.value='';menu.value=false
+  guide.value?.open()
+}})
+function show(mode:'edit'|'rehearsal'|'match'){
+  menu.value=false;drawer.value='';drawing.value?.cancel()
+  rehearsal.value=mode==='rehearsal';sim.value=mode==='match'
+}
 const panel=ref<'战术'|'属性'|'分析'|'绘图'>('战术'),side=ref(false),drawer=ref(''),search=ref('')
 const root=ref<HTMLElement>(),inspector=ref<HTMLElement>(),library=ref<InstanceType<typeof BoardLibrary>>()
 const drawing=ref<InstanceType<typeof PitchDrawingLayer>>(),file=ref<HTMLInputElement>()
@@ -147,7 +159,10 @@ const controller=reactive({
     const b=board.value,positions=b.positions[b.phase]
     if(initial===JSON.stringify([positions,b.ball]))return
     ctx.sixPhaseTactics[ctx.activePhase].positions=Object.fromEntries(ctx.homeSquad.map((p,i)=>[p.id,{...positions[i+1]}]))
-    ui.value.ball={...b.ball}
+    if(ball){
+      ui.value.ball={...b.ball}
+      ui.value.phaseBalls={...ui.value.phaseBalls,[ctx.activePhase]:{...b.ball}}
+    }
     if(!ball)ui.value.settings[b.phase]={width:activeParams.value.width*100,preset:'custom'}
     anchor=ball?b.anchors[b.phase]:undefined
     anchorKey=anchorSignature(b)
@@ -275,6 +290,10 @@ async function output(kind:'png'|'svg'|'json'){
 }
 function keyboard(e:KeyboardEvent){
   if((e.target as HTMLElement)?.matches('input,textarea,select')||document.querySelector('dialog[open]'))return
+  if(rehearsal.value||sim.value){
+    if(e.key==='Escape')show('edit')
+    return
+  }
   if(e.key==='Escape'){menu.value=false;drawer.value='';drawing.value?.cancel();chosen.value='';tool.value='drag'}
   if((e.metaKey||e.ctrlKey)&&['z','y'].includes(e.key.toLowerCase())){
     e.preventDefault();undo(e.shiftKey||e.key.toLowerCase()==='y')
@@ -324,7 +343,7 @@ async function init(){
   prediction=q;oppTeams.value=teams?.teams??[]
   if(!ready.value&&!preview.value)await start()
 }
-watch(()=>route.hash,()=>{sim.value=false;void start()})
+watch(()=>route.hash,()=>{show('edit');void start()})
 onMounted(()=>{window.addEventListener('keydown',keyboard);void init()})
 onBeforeUnmount(()=>{disposed=true;generation++;clearTimeout(timer);window.removeEventListener('keydown',keyboard)})
 const val=(e:Event)=>(e.target as HTMLInputElement).value
@@ -346,17 +365,16 @@ function full(){
     </div>
     <template v-else>
       <header class="commands">
-        <button v-if="sim" @click="sim=false"><ArrowLeft/>编辑</button>
+        <button v-if="sim||rehearsal" @click="show('edit')"><ArrowLeft/>编辑</button>
         <div class="versus"><strong>曼城 <small>VS</small> {{ctx.awayName}}</strong>
-          <small v-if="!preview">{{origin}} · {{savingError||'独立草稿'}}</small></div>
+          <small v-if="!preview">{{ui.planName||origin}} · {{savingError||'独立草稿'}}</small></div>
         <button v-if="preview" class="preview" @click="router.replace('/workbench')">预览 · 返回草稿</button>
-        <template v-if="!sim">
+        <template v-if="!sim&&!rehearsal">
           <button aria-label="撤销" title="撤销" :disabled="!available.undo" @click="undo()"><Undo2/></button>
           <button aria-label="重做" title="重做" :disabled="!available.redo" @click="undo(true)"><Redo2/></button>
           <button aria-label="保存方案" title="方案管理" @click="library?.open()"><Save/><span>方案</span></button>
           <button aria-label="分享" title="分享" @click="share"><Share2/><span>分享</span></button>
           <button aria-label="导入和导出" title="导入和导出" :aria-expanded="menu" @click="menu=!menu"><Download/><ChevronDown class="chev"/></button>
-          <button class="primary" aria-label="模拟" title="模拟" @click="sim=true;menu=false;drawer=''"><Play/><span>模拟</span></button>
           <input hidden type="file" ref="file" accept=".json" @change="upload"/>
           <div v-if="menu" class="file-menu">
             <button :disabled="loading" @click="importPrediction"><RefreshCw/>重新导入我的预测</button>
@@ -366,9 +384,17 @@ function full(){
             <RouterLink v-for="[to,name] in menuLinks" :key="to" :to="to">{{name}}</RouterLink>
           </div>
         </template>
+        <template v-if="rehearsal">
+          <button aria-label="撤销" title="撤销" :disabled="!available.undo" @click="undo()"><Undo2/></button>
+          <button aria-label="重做" title="重做" :disabled="!available.redo" @click="undo(true)"><Redo2/></button>
+          <button aria-label="保存方案" title="保存方案" @click="library?.open()"><Save/><span>方案</span></button>
+        </template>
+        <button v-if="!rehearsal" aria-label="演示整套方案" title="演示整套方案" @click="show('rehearsal')"><Clapperboard/>演示</button>
+        <button v-if="!sim" class="primary" aria-label="模拟" title="模拟" @click="show('match')"><Play/><span>模拟</span></button>
       </header>
-      <section v-if="sim" class="sim-view">
-        <WorkbenchSimulation :ctx="ctx" :away-eleven="awayEleven" :opp-team="oppTeam"/>
+      <PhaseRehearsal v-if="rehearsal" :ctx="ctx" :rivals="awayEleven.map(p=>`${p.number||''} ${p.name_en}`)" @change="ui.frames=$event"/>
+      <section v-else-if="sim" class="sim-view">
+        <WorkbenchSimulation :ctx="ctx" :away-eleven="awayEleven"/>
       </section>
       <div v-else class="desk">
         <div v-if="drawer" class="shade" @click="drawer=''"/>
@@ -467,7 +493,7 @@ function full(){
             <template v-else>
               <img v-if="player.photo" :src="player.photo" alt=""/>
               <h2>{{player.name}} <small>{{player.role}} · {{player.number}} 号</small></h2>
-              <p>OVR {{archive?.ovr??'暂无'}} · FM CA {{player.ca??archive?.ca??'未匹配'}} · {{archive?.foot}}脚</p>
+              <p>OVR {{archive?.ovr??'暂无'}} · FM CA {{player.ca??archive?.ca??'未匹配'}}<template v-if="archive?.foot"> · {{archive.foot}}</template></p>
               <p v-if="archive">{{archive.style}} · {{archive.features.join(' / ')}}</p>
               <label v-for="a in attrLabels" :key="a.key" class="tune">{{a.label}}<b>{{player.attrs[a.key]}}</b>
                 <input type="range" min="1" max="20" :value="player.attrs[a.key]" @change="player.attrs[a.key]=+val($event)"/>
@@ -495,7 +521,8 @@ function full(){
           <button v-for="(icon,k) in icons" :key="k" @click="open(k)"><component :is="icon"/>{{k}}</button>
         </div>
       </div>
-      <BoardLibrary ref="library" :workbench="payload" :load-document="loadDocument"/>
+      <BoardLibrary ref="library" :workbench="payload" :load-document="loadDocument" @named="ui.planName=$event"/>
+      <WorkbenchGuide ref="guide" :preview="preview" :mode="sim?'match':rehearsal?'animation':'edit'"/>
       <div v-if="notice||savingError" class="feedback" role="status">{{notice||savingError}}</div>
     </template>
   </main>

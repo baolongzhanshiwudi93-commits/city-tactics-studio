@@ -88,6 +88,14 @@ export function contextActions(ctx:{value:MatchContextState}) {
       if(phase.positions[out.id]) phase.positions[inn.id]=phase.positions[out.id]
       delete phase.positions[out.id]
     }
+    for(const frame of ctx.value.boardUi?.frames??[]){
+      frame.positions[inn.id]=frame.positions[out.id]
+      delete frame.positions[out.id]
+      if(frame.bends[out.id]!==undefined){
+        frame.bends[inn.id]=frame.bends[out.id]
+        delete frame.bends[out.id]
+      }
+    }
     out.baseRole ??= out.role
     inn.baseRole ??= inn.role
     inn.role = out.role

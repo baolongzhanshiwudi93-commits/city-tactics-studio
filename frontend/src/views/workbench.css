@@ -73,7 +73,8 @@ body:has(.pro-workbench) .app-header nav{overflow:auto;scrollbar-width:none}
 .pro-workbench .feedback{position:fixed;top:15%;left:50%;transform:translateX(-50%);padding:9px 14px;background:#10283c;border:1px solid var(--sky);border-radius:6px;z-index:30;pointer-events:none}
 .pro-workbench .mobile-dock,.pro-workbench .dismiss,.pro-workbench .shade{display:none}
 .pro-workbench .loading{margin:auto;grid-row:1/-1;display:grid;gap:18px;text-align:center}
-.pro-workbench .sim-view{overflow:auto;padding:15px max(14px,calc(50% - 415px)) 80px}
+.pro-workbench .sim-view{overflow:auto;padding:10px max(12px,calc(50% - 415px)) 80px;display:flex;flex-direction:column}
+.pro-workbench .sim-view>*{flex:none}
 @media(max-width:1000px){
   body:has(.pro-workbench) .app-header{height:46px;padding:0 9px;gap:6px}
   body:has(.pro-workbench) .app-header .brand{margin-right:auto}

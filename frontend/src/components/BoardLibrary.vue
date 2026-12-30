@@ -6,13 +6,14 @@ import { useStudioStore } from '../stores/studio'
 import { clone } from '../domain/tactics'
 import type { Board, Page } from '../types'
 import type { SharePayload } from '../domain/share'
+import { SIX_PHASES } from '../domain/matchContext'
 
 type Account = { username: string | null; signup: boolean; csrf: string }
 type Snapshot = { id: number; title: string; squad: number | null; data: Board; updated_at: string }
 const props=defineProps<{workbench?:SharePayload;loadDocument?:(data:unknown)=>void}>()
 const saved=ref<{name:string;data:SharePayload}[]>([])
 const localKey='city-match-context-v1:presets'
-const emit = defineEmits<{ restored: [] }>()
+const emit = defineEmits<{ restored: []; named:[name:string] }>()
 const studio = useStudioStore()
 const modal = ref<HTMLDialogElement>()
 const cloud = ref(false), signup = ref(false), busy = ref(false)
@@ -23,7 +24,8 @@ const client = ref<HTMLFormElement>()
 
 function open() {
   cloud.value = false
-  title.value = error.value = message.value = ''
+  error.value = message.value = ''
+  title.value=props.workbench?.boardUi?.planName??''
   if(props.workbench){
     try { saved.value=JSON.parse(localStorage.getItem(localKey)||'[]') }
     catch { error.value='本机方案读取失败，请导出 JSON。' }
@@ -88,11 +90,14 @@ function auth(action: 'login'|'register'|'logout') {
 function save() {
   const name = title.value.trim()
   if (!name || (!props.workbench&&(!studio.board || !studio.squad))) return
-  if(props.workbench&&!cloud.value){
+  const plan=props.workbench && clone(props.workbench)
+  if(plan?.boardUi)plan.boardUi.planName=name
+  if(plan&&!cloud.value){
     try{
-      const next=[{name,data:clone(props.workbench)},...saved.value.filter(p=>p.name!==name)]
+      const next=[{name,data:plan},...saved.value.filter(p=>p.name!==name)]
       localStorage.setItem(localKey,JSON.stringify(next))
-      saved.value=next;title.value='';message.value='已保存到本机。';error.value=''
+      saved.value=next;title.value='';message.value='六阶段方案已保存到本机。';error.value=''
+      emit('named',name)
     }catch{error.value='本机空间不足，请导出 JSON。'}
     return
   }
@@ -104,11 +109,12 @@ function save() {
   }
   run(async () => {
     await request<Snapshot>('tactics-boards/', 'POST', JSON.stringify({
-      title:name, squad:props.workbench?null:studio.squad!.id, data:props.workbench??studio.board,
+      title:name, squad:props.workbench?null:studio.squad!.id, data:plan??studio.board,
       schema_version:props.workbench?2:1,
     }))
     title.value = ''
-    message.value = '已保存到账号。'
+    if(plan)emit('named',name)
+    message.value = plan?'六阶段方案已保存到账号。':'已保存到账号。'
     await list()
   })
 }
@@ -116,6 +122,7 @@ function restore(index: number, row?: Snapshot) {
   try {
     if(props.workbench){
       props.loadDocument!(clone(row?.data??saved.value[index].data))
+      emit('named',(row?.title??saved.value[index].name).slice(0,30))
       modal.value?.close()
       return
     }
@@ -144,7 +151,8 @@ function remove(row: Snapshot) {
 
 <template>
   <dialog ref="modal" aria-labelledby="library-title" @cancel="busy && $event.preventDefault()" @close="client?.reset()">
-    <h2 id="library-title">我的战术<button :disabled="busy" aria-label="关闭战术库" @click="modal?.close()"><X/></button></h2>
+    <h2 id="library-title">{{workbench?'六阶段方案':'我的战术'}}<button :disabled="busy" aria-label="关闭战术库" @click="modal?.close()"><X/></button></h2>
+    <div v-if="workbench" class="phase-list"><span v-for="p in SIX_PHASES" :key="p.key">{{p.label}}</span></div>
     <div class="seg">
       <button :disabled="busy" :aria-pressed="!cloud" @click="switchTab(false)"><HardDrive/>本机</button>
       <button :disabled="busy" :aria-pressed="cloud" @click="switchTab(true)"><Cloud/>账号</button>
@@ -167,12 +175,12 @@ function remove(row: Snapshot) {
         </div>
         <form @submit.prevent="save">
           <input v-model="title" required maxlength="30" placeholder="战术名称" aria-label="战术名称"/>
-          <button class="primary" :disabled="!title.trim()"><Save/>保存</button>
+          <button class="primary" :disabled="!title.trim()"><Save/>{{workbench?(!cloud&&saved.some(p=>p.name===title.trim())?'更新整套':'保存整套'):'保存'}}</button>
         </form>
         <template v-if="!cloud&&workbench">
           <small>工作台 · 本机方案</small>
           <button v-for="(p,i) in saved" :key="p.name" class="library" @click="restore(i)">
-            {{p.name}}<small>{{p.data.homeFormation}}</small>
+            {{p.name}}<small>{{p.data.homeFormation}} · 六阶段</small>
           </button>
         </template>
         <template v-else-if="!cloud">
@@ -214,6 +222,7 @@ function remove(row: Snapshot) {
 
 <style scoped>
 dialog {max-height:90dvh;color:var(--text);box-shadow:0 14px 50px #0006}
+.phase-list{display:flex;gap:6px;justify-content:space-between;flex-wrap:wrap;color:var(--sky);font-size:12px;margin-top:10px}
 .seg,p {margin-top:14px}
 .auth {display:grid;grid-template-columns:minmax(0,1fr)}
 .line {display:flex;align-items:center;justify-content:space-between;gap:3px;padding:7px 0;border-bottom:1px solid var(--rule)}

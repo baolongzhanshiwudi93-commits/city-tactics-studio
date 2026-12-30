@@ -173,7 +173,7 @@ onBeforeUnmount(stop)
         <strong>六阶段倾向</strong>
         <button v-for="ph in SIX_PHASES" :key="ph.key" :class="{ on: ctx.activePhase === ph.key }"
           @click="mcStore.setPhase(ph.key)">{{ ph.label }}</button>
-        <span class="note">切阶段只改战术倾向，不覆盖球员属性</span>
+        <span class="note">整套六阶段方案 · 战术工作台</span>
       </div>
       <details class="attr-editor">
         <summary>曼城球员自定义属性（1-20，改后立即生效并保存）</summary>
@@ -256,7 +256,7 @@ fieldset { border: 1px solid var(--border, #334); border-radius: 12px; }
 .slider input { flex: 1; }
 .controls, .replay-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 14px 0; }
 .primary { background: #6cabdd; color: #04121f; font-weight: 700; }
-.pitch { position: relative; aspect-ratio: 16 / 10; background: linear-gradient(90deg, #14532d, #166534); border: 2px solid #ffffff88; border-radius: 10px; overflow: hidden; }
+.pitch { position: relative; width:100%; height:auto; aspect-ratio: 16 / 10; background: linear-gradient(90deg, #14532d, #166534); border: 2px solid #ffffff88; border-radius: 10px; overflow: hidden; }
 .pitch.goal { box-shadow: 0 0 0 4px #facc15; }
 .line.mid { position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; background: #ffffff66; }
 .circle { position: absolute; left: 50%; top: 50%; width: 22%; aspect-ratio: 1; transform: translate(-50%, -50%); border: 2px solid #ffffff66; border-radius: 50%; }

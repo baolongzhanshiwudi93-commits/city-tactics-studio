@@ -18,16 +18,18 @@ export interface TeamTactics {
   attackRating?: number // 0~1，FM CA 映射，无数据 0.5
   defenseRating?: number
   formation?: string
+  playerNames?: string[]
   substitutions?: EngineSubPlan[] // 换人计划，到分钟自动执行
   phaseTactics?: Partial<Record<Phase, PhaseTacticInput>> // 六阶段站位+参数（工作台）
 }
 /** 单阶段战术输入：positions 为米坐标（主队视角向右攻，客队自动镜像），与首发顺序对齐。 */
 export interface PhaseTacticInput {
   pressing: number; tempo: number; width: number; lineHeight: number
+  buildupRisk?: number
   positions: { role: string; x: number; y: number }[]
 }
 export interface EngineSubPlan {
-  minute: number; outName: string; inName: string; outRole?: string
+  minute: number; outName: string; inName: string; outRole?: string; outIndex?: number
   attackDelta?: number; defenseDelta?: number; finishingDelta?: number
 }
 export interface AgentSnapshot { team: 0 | 1; role: string; x: number; y: number; stamina: number }
@@ -35,6 +37,7 @@ export interface MatchEvent {
   minute: number; second: number; team: 0 | 1
   fromThird: Third; fromChannel: Channel; toThird: Third; toChannel: Channel
   action: string; xG: number; isGoal: boolean; description: string
+  intercepted?: boolean
   attPhase: Phase; defPhase: Phase; pressure: number
   ballX: number; ballY: number // 米，105x68，主队向右攻
   agents: AgentSnapshot[]
@@ -118,7 +121,9 @@ const BASE: { role: string; x: number; y: number }[] = [
 ]
 interface Agent { team: 0 | 1; role: string; baseX: number; baseY: number; x: number; y: number; stamina: number; pace: number }
 function makeAgents(team: 0 | 1, tactics: TeamTactics, rng: () => number): Agent[] {
-  return BASE.map(b => {
+  return BASE.map((fallback, i) => {
+    const slot = tactics.phaseTactics?.PROGRESSION?.positions[i]
+    const b = slot ? { ...slot, role: i === 0 ? 'GK' : slot.role } : fallback
     const bx = team === 0 ? b.x : PITCH.length - b.x
     const by = team === 0 ? b.y : PITCH.width - b.y
     return { team, role: b.role, baseX: bx, baseY: by, x: bx, y: by, stamina: 1, pace: 0.45 + rng() * 0.2 + ((tactics.attackRating ?? 0.5) - 0.5) * 0.1 }
@@ -128,44 +133,85 @@ const thirdOf = (attX: number): Third => (attX < 35 ? 0 : attX < 70 ? 1 : 2)
 const channelOf = (y: number): Channel => clamp(Math.floor(y / (PITCH.width / 5)), 0, 4) as Channel
 
 /** 分支模拟起点：暂停改参数后从当前分钟续跑，继承比分/xG/射门。 */
-export interface SimResume { fromMinute: number; score: [number, number]; xg: [number, number]; shots: [number, number] }
-export function simulateMatch(home: TeamTactics, away: TeamTactics, seed: number, resume?: SimResume): MatchReport {
+export interface SimResume {
+  fromMinute: number; fromSecond?: number
+  score: [number, number]; xg: [number, number]; shots: [number, number]
+  possession?: [number, number]; passes?: [number, number]; completed?: [number, number]
+  openingTeam?: 0 | 1
+}
+const TICK = 3
+/** 从已看完的动作之后续跑，保留同一分钟内的进球，并避免分段取整 xG。 */
+export function resumeAfter(events: MatchEvent[]): SimResume {
+  const last = events[events.length - 1]
+  const seconds = last ? (last.minute-1)*60 + last.second + TICK : 0
+  const state: Required<SimResume> = {
+    fromMinute: Math.floor(seconds / 60) + 1, fromSecond: seconds % 60,
+    score:[0,0], xg:[0,0], shots:[0,0], possession:[0,0], passes:[0,0], completed:[0,0],
+    openingTeam: last && (last.action==='TURNOVER' || last.action==='SHOT') ? (last.team===0 ? 1 : 0) : last?.team ?? 0,
+  }
+  for (const e of events) {
+    if (e.action === 'SUB') continue
+    const t = e.team
+    state.possession[t]++
+    if (e.action === 'SHOT') { state.shots[t]++; state.xg[t]+=e.xG }
+    if (e.isGoal) state.score[t]++
+    if (e.intercepted) state.passes[t]++
+    if (['THROUGH','PASS','SWITCH'].includes(e.action)) { state.passes[t]++; state.completed[t]++ }
+  }
+  return state
+}
+export function simulateMatch(home: TeamTactics, away: TeamTactics, seed: number, resume?: SimResume, recordTimeline = true): MatchReport {
   const rng = mulberry32(seed)
   const tactics = [{ ...home }, { ...away }] // 换人会改评分，不污染调用方
+  const names = tactics.map(t => [...(t.playerNames ?? [])])
+  const backLine = tactics.map(t => Number(t.formation?.split('-')[0]) || 4)
   const fromMinute = Math.min(90, Math.max(1, resume?.fromMinute ?? 1))
-  const pendingSubs = tactics.map(t => [...(t.substitutions ?? [])].filter(s => s.minute >= fromMinute).sort((a, b) => a.minute - b.minute))
+  const fromSecond = resume?.fromSecond ?? 0
+  const pendingSubs = tactics.map(t => [...(t.substitutions ?? [])].sort((a, b) => a.minute - b.minute))
   const agents: Agent[][] = [makeAgents(0, home, rng), makeAgents(1, away, rng)]
   const score = resume ? [...resume.score] : [0, 0]
   const totalXG = resume ? [...resume.xg] : [0, 0]
   const shots = resume ? [...resume.shots] : [0, 0]
-  const passes = [0, 0]; const passesOk = [0, 0]; const possTicks = [0, 0]
+  const passes = [...(resume?.passes ?? [0,0])]
+  const passesOk = [...(resume?.completed ?? [0,0])]
+  const possTicks = [...(resume?.possession ?? [0,0])]
   const events: MatchEvent[] = []
-  let ownerTeam: 0 | 1 = 0
-  let owner = agents[0][10]
+  let ownerTeam: 0 | 1 = resume?.openingTeam ?? 0
+  let owner = agents[ownerTeam][10]
+  function kickoff() {
+    for (const list of agents) for (const a of list) {
+      a.x = a.team === 0 ? Math.min(a.baseX, 46) : Math.max(a.baseX, 59)
+      a.y = a.baseY
+    }
+    owner.x = PITCH.length / 2
+    owner.y = PITCH.width / 2
+  }
+  kickoff()
   let justTurnover = false
-  const TICK = 3 // 秒
   const snapshot = (): AgentSnapshot[] => agents.flatMap(list => list.map(a => ({ team: a.team, role: a.role, x: Math.round(a.x * 10) / 10, y: Math.round(a.y * 10) / 10, stamina: Math.round(a.stamina * 100) / 100 })))
 
-  for (let seconds = (fromMinute - 1) * 60; seconds < 90 * 60; seconds += TICK) {
+  for (let seconds = (fromMinute - 1) * 60 + fromSecond; seconds < 90 * 60; seconds += TICK) {
     const minute = Math.floor(seconds / 60) + 1
     const second = seconds % 60
     // 换人计划：到分钟自动换人，刷新该位置体能并按属性差调整球队评分
     for (let team = 0 as 0 | 1; team <= 1; team = (team + 1) as 0 | 1) {
-      while (pendingSubs[team].length && pendingSubs[team][0].minute <= minute && second >= 3) {
+      while (pendingSubs[team].length && (pendingSubs[team][0].minute < minute || (pendingSubs[team][0].minute === minute && second >= TICK))) {
         const plan = pendingSubs[team].shift()!
         const t = tactics[team]
         t.attackRating = clamp((t.attackRating ?? 0.5) + (plan.attackDelta ?? 0), 0, 1)
         t.defenseRating = clamp((t.defenseRating ?? 0.5) + (plan.defenseDelta ?? 0), 0, 1)
         t.finishing = clamp(t.finishing + (plan.finishingDelta ?? 0), 0, 1)
-        const agent = agents[team].find(a => a.role === plan.outRole) ?? agents[team][10]
+        const agent = agents[team][plan.outIndex ?? -1] ?? agents[team].find(a => a.role === plan.outRole) ?? agents[team][10]
+        names[team][agents[team].indexOf(agent)] = plan.inName
         agent.stamina = 1
+        if (!recordTimeline || plan.minute < fromMinute || (plan.minute === fromMinute && fromSecond > TICK)) continue
         events.push({
           minute, second: 1, team, fromThird: 1, fromChannel: 2, toThird: 1, toChannel: 2,
           action: 'SUB', xG: 0, isGoal: false,
           attPhase: 'PROGRESSION', defPhase: 'OOP_LOW', pressure: 0,
           description: `${t.name} 换人：${plan.inName} 上，${plan.outName} 下`,
           ballX: Math.round(owner.x * 10) / 10, ballY: Math.round(owner.y * 10) / 10,
-          agents: agents.flatMap(list => list.map(a => ({ team: a.team, role: a.role, x: Math.round(a.x * 10) / 10, y: Math.round(a.y * 10) / 10, stamina: Math.round(a.stamina * 100) / 100 }))),
+          agents: snapshot(),
         })
       }
     }
@@ -176,13 +222,17 @@ export function simulateMatch(home: TeamTactics, away: TeamTactics, seed: number
     const attX = attId === 0 ? owner.x : PITCH.length - owner.x
     const third = thirdOf(attX)
     const attPhase: Phase = justTurnover && third !== 0 ? 'TRANSITION_ATTACK' : third === 0 ? 'BUILD_UP' : third === 1 ? 'PROGRESSION' : 'FINAL_THIRD'
-    const defPhase: Phase = justTurnover ? 'TRANSITION_DEFENSE' : def.pressingIntensity > 0.65 && third !== 2 ? 'TRANSITION_DEFENSE' : 'OOP_LOW'
+    const press = def.phaseTactics?.TRANSITION_DEFENSE?.pressing ?? def.pressingIntensity
+    const defPhase: Phase = justTurnover || (press > 0.65 && third !== 2) ? 'TRANSITION_DEFENSE' : 'OOP_LOW'
     justTurnover = false
 
     // 战术目标位置：六阶段站位优先（工作台设计），否则基础站位随球平移/宽度伸缩/内收/前压
     const phaseOf = (team: 0 | 1): Phase => team === attId ? attPhase : defPhase
     const phaseInput = (team: 0 | 1) => tactics[team].phaseTactics?.[phaseOf(team)]
-    for (const list of agents) for (let ai = 0; ai < list.length; ai++) {
+    // 先移动防守方。进攻站位是跑位意图，接球前必须参考球与倒数第二名防守人的位置。
+    let onside = Math.max(PITCH.length / 2, attX)
+    let last = -Infinity
+    for (const list of [agents[defId], agents[attId]]) for (let ai = 0; ai < list.length; ai++) {
       const a = list[ai]
       const own = a.team === attId
       const t = tactics[a.team]
@@ -194,7 +244,9 @@ export function simulateMatch(home: TeamTactics, away: TeamTactics, seed: number
         // 设计站位（客队镜像）+ 小幅随球平移 + 防线高度推移
         const dx0 = a.team === 0 ? designed.x : PITCH.length - designed.x
         const dy0 = a.team === 0 ? designed.y : PITCH.width - designed.y
-        tx = dx0 + shift * 0.4 * (a.role === 'GK' ? 0.2 : 1) + (pin!.lineHeight - 0.5) * 14 * (a.team === 0 ? 1 : -1) * (a.role === 'GK' ? 0.3 : 1)
+        const depth = (a.team === 0 ? dx0 : PITCH.length - dx0) / PITCH.length
+        const lineShift = (pin!.lineHeight - 0.5) * 14 * (a.team === 0 ? 1 : -1)
+        tx = dx0 + (shift * 0.4 + lineShift * (1 - depth)) * (a.role === 'GK' ? 0.2 : 1)
         ty = PITCH.width / 2 + (dy0 - PITCH.width / 2) * (0.8 + pin!.width * 0.4)
       } else {
         tx = a.baseX + shift * (a.role === 'GK' ? 0.2 : 1)
@@ -203,11 +255,22 @@ export function simulateMatch(home: TeamTactics, away: TeamTactics, seed: number
       if (own && t.invertedFullbacks && (a.role === 'LB' || a.role === 'RB')) { ty = PITCH.width / 2 + (ty - PITCH.width / 2) * 0.45; tx += (a.team === 0 ? 8 : -8) }
       const pressEff = pin?.pressing ?? t.pressingIntensity
       if (!own && pressEff > 0.6) tx += (owner.x - tx) * 0.12 * (0.5 + pressEff)
+      // 后卫随球保护禁区：避免整条防线随阶段模板退到门线或在反抢后长期留在中圈。
+      if (pin && !own && ai > 0 && ai <= backLine[a.team]) {
+        const cover = 27 - (attX - PITCH.length / 2) * .08
+        tx += ((attId === 0 ? PITCH.length - cover : cover) - tx) * .78
+      }
+      if (own) tx = dir === 1 ? Math.min(tx, onside - 1) : Math.max(tx, PITCH.length - onside + 1)
       if (a === owner) { tx = a.x; ty = a.y }
       const speed = (2.2 + a.pace * 3.5) * a.stamina * TICK
       const dx = tx - a.x; const dy = ty - a.y; const d = Math.hypot(dx, dy)
       if (d > 0.1) { const step = Math.min(d, speed); a.x += (dx / d) * step; a.y += (dy / d) * step }
       a.x = clamp(a.x, 1, PITCH.length - 1); a.y = clamp(a.y, 1, PITCH.width - 1)
+      if (!own) {
+        const depth = dir === 1 ? a.x : PITCH.length - a.x
+        onside = Math.max(onside, Math.min(last, depth))
+        last = Math.max(last, depth)
+      }
       a.stamina = clamp(a.stamina - TICK / 60 * 0.0035 * (own ? 0.6 + (pin?.tempo ?? t.tempo) : 0.5 + pressEff), 0.45, 1)
     }
     // 压力：最近防守者距离
@@ -220,6 +283,7 @@ export function simulateMatch(home: TeamTactics, away: TeamTactics, seed: number
     const from = { third, channel: channelOf(owner.y), x: owner.x, y: owner.y }
     const attAttr = att.attackRating ?? 0.5; const defAttr = def.defenseRating ?? 0.5
     const push = (action: string, xG: number, isGoal: boolean, description: string) => {
+      if (!recordTimeline) return
       const toAttX = attId === 0 ? owner.x : PITCH.length - owner.x
       events.push({
         minute, second, team: attId, fromThird: from.third, fromChannel: from.channel,
@@ -229,10 +293,11 @@ export function simulateMatch(home: TeamTactics, away: TeamTactics, seed: number
       })
     }
     // 意图决策
-    const shootScore = attX > 88 ? 0.46 : attX > 76 ? 0.15 : attX > 66 ? -0.08 : -1
+    const distance = Math.hypot(PITCH.length - attX, owner.y - PITCH.width / 2)
+    const shootScore = 0.96 - distance * 0.033
     const candidates = [
       { name: 'SHOT', score: shootScore + attTempo * 0.12 - pressure * 0.2 },
-      { name: 'THROUGH', score: (third === 1 ? 0.3 : third === 2 ? 0.22 : 0.02) + att.buildupRisk * 0.15 - pressure * 0.15 },
+      { name: 'THROUGH', score: (third === 1 ? 0.3 : third === 2 ? 0.22 : 0.02) + (phaseInput(attId)?.buildupRisk ?? att.buildupRisk) * 0.15 - pressure * 0.15 },
       { name: 'PASS', score: 0.55 + (1 - attTempo) * 0.1 - pressure * 0.1 },
       { name: 'CARRY', score: 0.3 + attTempo * 0.15 - pressure * 0.18 },
       { name: 'SWITCH', score: 0.14 + attWidth * 0.18 },
@@ -243,11 +308,11 @@ export function simulateMatch(home: TeamTactics, away: TeamTactics, seed: number
       totalXG[attId] += xG; shots[attId]++
       const isGoal = rng() < xG
       if (isGoal) score[attId]++
-      push('SHOT', xG, isGoal, `${att.name} ${owner.role} 在${channelName(from.channel)}射门${isGoal ? '得分！' : '未果'}（xG ${xG.toFixed(2)}，距门 ${Math.round(Math.abs((attId === 0 ? PITCH.length : 0) - owner.x))} 米）`)
+      const shooter = names[attId][agents[attId].indexOf(owner)] || owner.role
+      push('SHOT', xG, isGoal, `${att.name} ${shooter} 在${channelName(from.channel)}射门${isGoal ? '得分！' : '未果'}（xG ${xG.toFixed(2)}，距门 ${Math.round(distance)} 米）`)
       ownerTeam = defId
       owner = isGoal ? agents[defId][10] : agents[defId][0]
-      if (isGoal) for (const list of agents) for (const a of list) { a.x = a.baseX; a.y = a.baseY }
-      owner.x = owner.baseX; owner.y = owner.baseY
+      if (isGoal) kickoff()
       justTurnover = !isGoal
     } else if (chosen === 'CARRY') {
       const success = rng() < clamp(0.84 - pressure * 0.3 + (attAttr - defAttr) * 0.15, 0.2, 0.95)
@@ -261,7 +326,11 @@ export function simulateMatch(home: TeamTactics, away: TeamTactics, seed: number
       }
     } else {
       // 传球类：选目标队友（向前性 + 空当加权）
-      const mates = agents[attId].filter(a => a !== owner)
+      const mates = agents[attId].filter(a => a !== owner && (dir === 1 ? a.x : PITCH.length - a.x) <= onside)
+      if (!mates.length) {
+        push('CARRY', 0, false, `${att.name} ${owner.role} 控球等待接应`)
+        continue
+      }
       const weights = mates.map(m => {
         const fwd = ((m.x - owner.x) * dir) / PITCH.length
         const base = chosen === 'THROUGH' ? 0.2 + Math.max(0, fwd) * 2.2 : chosen === 'SWITCH' ? 0.2 + Math.abs(m.y - owner.y) / PITCH.width * 1.6 : 0.5 + fwd * 0.7
@@ -271,7 +340,7 @@ export function simulateMatch(home: TeamTactics, away: TeamTactics, seed: number
       for (let i = 0; i < mates.length; i++) { pick -= weights[i]; if (pick <= 0) { target = mates[i]; break } }
       const dist = Math.hypot(target.x - owner.x, target.y - owner.y)
       passes[attId]++
-      const successP = clamp(0.97 - dist / 340 - pressure * 0.13 + (attAttr - defAttr) * 0.12 + (chosen === 'THROUGH' ? -0.14 : 0), 0.25, 0.98)
+      const successP = clamp(0.97 - dist / 340 - Math.max(0,dist-35)/150 - pressure * 0.13 + (attAttr - defAttr) * 0.12 + (chosen === 'THROUGH' ? -0.14 : 0), 0.25, 0.98)
       if (rng() < successP) {
         passesOk[attId]++
         const prevRole = owner.role
@@ -280,8 +349,12 @@ export function simulateMatch(home: TeamTactics, away: TeamTactics, seed: number
         const label = chosen === 'THROUGH' ? '直塞' : chosen === 'SWITCH' ? '大范围转移' : '传球'
         push(chosen, 0, false, `${att.name} ${prevRole} ${label}给 ${target.role}（${thirdName(thirdOf(attId === 0 ? owner.x : PITCH.length - owner.x))}${channelName(channelOf(owner.y))}）`)
       } else {
-        push('TURNOVER', 0, false, `${att.name} ${owner.role} 传球被${def.name} ${nearestDef.role} 拦截`)
-        ownerTeam = defId; owner = nearestDef; justTurnover = true
+        const passer = owner
+        const distToTarget = (a: Agent) => (a.x-target.x)**2 + (a.y-target.y)**2
+        owner = agents[defId].reduce((a,b) => distToTarget(a) < distToTarget(b) ? a : b)
+        push('TURNOVER', 0, false, `${att.name} ${passer.role} 传球被${def.name} ${owner.role} 拦截`)
+        if (recordTimeline) events[events.length-1].intercepted = true
+        ownerTeam = defId; justTurnover = true
       }
     }
   }
@@ -325,7 +398,7 @@ export function monteCarlo(home: TeamTactics, away: TeamTactics, runs: number, b
   const counts = new Map<string, number>()
   let hg = 0, ag = 0, hx = 0, ax = 0
   for (let i = 0; i < runs; i++) {
-    const r = simulateMatch(home, away, (baseSeed + i * 7919) >>> 0)
+    const r = simulateMatch(home, away, (baseSeed + i * 7919) >>> 0, undefined, false)
     const key = `${r.homeScore}-${r.awayScore}`
     counts.set(key, (counts.get(key) ?? 0) + 1)
     hg += r.homeScore; ag += r.awayScore; hx += r.homeXG; ax += r.awayXG
@@ -351,7 +424,7 @@ export async function monteCarloChunked(home: TeamTactics, away: TeamTactics, ru
   const CHUNK = 20
   for (let start = 0; start < runs; start += CHUNK) {
     for (let i = start; i < Math.min(runs, start + CHUNK); i++) {
-      const r = simulateMatch(home, away, (baseSeed + i * 7919) >>> 0)
+      const r = simulateMatch(home, away, (baseSeed + i * 7919) >>> 0, undefined, false)
       const key = `${r.homeScore}-${r.awayScore}`
       counts.set(key, (counts.get(key) ?? 0) + 1)
       hg += r.homeScore; ag += r.awayScore; hx += r.homeXG; ax += r.awayXG
@@ -380,11 +453,12 @@ export const keyEvents = (report: MatchReport) => report.timeline.filter(isKeyEv
  * 全场约 1800 个 tick 事件压缩到约 60-90 个，1 秒/个约 60-90 秒看完。
  */
 export function replayTimeline(report: MatchReport): MatchEvent[] {
+  const plays = report.timeline.filter(e=>e.action!=='SUB')
   const keep = new Set<number>()
-  report.timeline.forEach((e, i) => {
+  plays.forEach((e, i) => {
     if (isKeyEvent(e)) { keep.add(i); if (i > 0) keep.add(i - 1); if (i > 1) keep.add(i - 2) }
   })
-  return report.timeline.filter((_, i) => keep.has(i))
+  return plays.filter((_, i) => keep.has(i))
 }
 
 /** 回放实时状态：截至 cursor（含）的比分与累计 xG，供记分牌实时跳动。 */
@@ -394,9 +468,26 @@ export function liveState(events: MatchEvent[], cursor: number) {
   for (const e of upto) { if (e.isGoal) score[e.team]++; if (e.action === 'SHOT') xg[e.team] += e.xG }
   return { score, xg: [Math.round(xg[0] * 100) / 100, Math.round(xg[1] * 100) / 100] as [number, number] }
 }
-/** 进球回放球路轨迹：进球前若干镜头的球坐标（米），与站内进球回放同款轨迹线。 */
+/** 只有相邻决策可以连续播放，射门后的重新开球、换人和精简回放的跳分钟都要切镜。 */
+export function connectedPlay(a?: MatchEvent, b?: MatchEvent) {
+  return !!a && !!b && a.action !== 'SHOT' && a.action !== 'SUB' && b.action !== 'SUB'
+    && (b.minute - a.minute) * 60 + b.second - a.second === TICK
+}
+export function playStart(events: MatchEvent[], cursor: number, span = 8) {
+  let i = cursor
+  while (i > 0 && cursor - i < span && connectedPlay(events[i - 1], events[i])) i--
+  return i
+}
+/** 射门点保留给 xG；落点仅作模拟示意，方向由进攻方确定，不消耗引擎随机数。 */
+export function replayBall(e: MatchEvent) {
+  if (e.action !== 'SHOT') return { x:e.ballX, y:e.ballY }
+  const side = e.ballY >= PITCH.width / 2 ? -1 : 1
+  return { x:e.team === 0 ? PITCH.length : 0, y:PITCH.width / 2 + side * (e.isGoal ? 2.2 : 5.4) }
+}
 export function ballTrail(events: MatchEvent[], cursor: number, span = 8): { x: number; y: number }[] {
-  return events.slice(Math.max(0, cursor - span), cursor + 1).map(e => ({ x: e.ballX, y: e.ballY }))
+  const path = events.slice(playStart(events, cursor, span), cursor + 1).map(e => ({ x: e.ballX, y: e.ballY }))
+  if (events[cursor]?.action === 'SHOT') path.push(replayBall(events[cursor]))
+  return path
 }
 /** 米坐标 → 竖版球场百分比：主队向上攻（x 越大越靠上），y 横向。 */
 export const verticalPos = (x: number, y: number) => ({ left: (y / PITCH.width) * 100, top: (1 - x / PITCH.length) * 100 })

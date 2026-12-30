@@ -65,7 +65,63 @@ test('校准200场在英超合理区间', () => {
   assert.ok(pa / N > 70 && pa / N < 90, `pass ${pa / N}`)
 })
 
-import { isKeyEvent, keyEvents, replayTimeline } from '../src/domain/simulation.ts'
+import { isKeyEvent, keyEvents, replayTimeline, ballTrail, connectedPlay, playStart, replayBall, resumeAfter, liveState } from '../src/domain/simulation.ts'
+import { slots } from '../src/domain/tactics.ts'
+
+test('跳切不连线，射门点和球门落点分离，主客队射门方向相反', () => {
+  const pass = {minute:1,second:57,action:'PASS',team:0,ballX:78,ballY:22}
+  const goal = {...pass,minute:2,second:0,action:'SHOT',isGoal:true,ballX:94,ballY:38}
+  const events = [{...pass,minute:1,second:9},pass,goal]
+  assert.ok(connectedPlay(pass,goal))
+  assert.equal(playStart(events,2),1)
+  assert.equal(connectedPlay(goal,{...pass,minute:2,second:3}),false)
+  assert.deepEqual(ballTrail(events,2),[{x:78,y:22},{x:94,y:38},replayBall(goal)])
+  for (const team of [0,1]) {
+    const hit = replayBall({...goal,team})
+    assert.equal(hit.x,team===0 ? 105 : 0)
+    assert.ok(Math.abs(hit.y-34)<3.66)
+    assert.ok(Math.abs(replayBall({...goal,team,isGoal:false}).y-34)>3.66)
+  }
+})
+
+test('进球后立即分支保留该球，统计与合并后的全场事件一致', () => {
+  const t=defaultTactics('X')
+  const original=simulateMatch(t,t,42)
+  const i=original.timeline.findIndex(e=>e.isGoal)
+  assert.ok(i>=0)
+  const before=original.timeline.slice(0,i+1)
+  const state=resumeAfter(before)
+  const rest=simulateMatch(t,t,43,state)
+  const goal=before.at(-1)
+  assert.equal(rest.timeline[0].minute*60+rest.timeline[0].second,goal.minute*60+goal.second+3)
+  const all=before.concat(rest.timeline)
+  const end=liveState(all,all.length-1)
+  assert.deepEqual(end.score,[rest.homeScore,rest.awayScore])
+  assert.deepEqual(end.xg,[rest.homeXG,rest.awayXG])
+  assert.equal(rest.homePossession,Math.round(100*all.filter(e=>!e.team).length/all.length))
+  assert.equal(rest.homeShots+rest.awayShots,all.filter(e=>e.action==='SHOT').length)
+})
+
+test('六阶段 4-2-3-1 开启时也要校准射门、进球、xG、控球，并保持统计模式与回放一致', () => {
+  const positions = slots('4-2-3-1').map(p=>({role:p.role,x:(100-p.y)*1.05,y:p.x*.68}))
+  const team = {...defaultTactics('X'),phaseTactics:Object.fromEntries(SIX_PHASES.map(({key})=>
+    [key,{positions,pressing:.7,tempo:.6,width:.7,lineHeight:.5}]))}
+  const n=100
+  let goals=0, xg=0, shots=0, possession=0
+  for (let i=0;i<n;i++) {
+    const seed=20261230+i*7919
+    const r=simulateMatch(team,team,seed,undefined,false)
+    if (i===0) assert.deepEqual(r,{...simulateMatch(team,team,seed),timeline:[]})
+    goals+=r.homeScore+r.awayScore
+    xg+=r.homeXG+r.awayXG
+    shots+=r.homeShots+r.awayShots
+    possession+=r.homePossession
+  }
+  assert.ok(goals/n>1.8 && goals/n<3.6,String(goals/n))
+  assert.ok(xg/n>1.8 && xg/n<3.6,String(xg/n))
+  assert.ok(shots/n>18 && shots/n<36,String(shots/n))
+  assert.ok(Math.abs(possession/n-50)<3)
+})
 test('关键事件与精简回放：远少于全量、含全部进球、约60-120镜头', () => {
   const r = simulateMatch(defaultTactics('曼城'), defaultTactics('对手'), 20261230)
   const keys = keyEvents(r); const replay = replayTimeline(r)
@@ -90,10 +146,11 @@ test('MatchContext：改属性立即改变引擎输入，切阶段不覆盖属�
   const snapshot = JSON.stringify(ctx.homeSquad)
   for (const ph of SIX_PHASES) { ctx.activePhase = ph.key; buildHomeTactics(ctx, base) }
   assert.equal(JSON.stringify(ctx.homeSquad), snapshot)
-  // 阶段倾向确实改变战术参数
+  // 点击标签不应改写整场的战术输入；反抢与防守仍有独立参数。
   ctx.activePhase = 'OOP_LOW'; const low = buildHomeTactics(ctx, base)
   ctx.activePhase = 'TRANSITION_DEFENSE'; const press = buildHomeTactics(ctx, base)
-  assert.ok(press.pressingIntensity > low.pressingIntensity)
+  assert.deepEqual(press,low)
+  assert.ok(press.phaseTactics.TRANSITION_DEFENSE.pressing > low.phaseTactics.OOP_LOW.pressing)
 })
 test('MatchContext：同种子同配置两次模拟一致，CA映射', () => {
   const ctx = defaultContext(); ctx.seed = 99

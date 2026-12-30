@@ -155,13 +155,13 @@ export function engineSubPlans(ctx: MatchContextState) {
     if (!out || !inn) return []
     const agg = (p: SquadPlayer) => aggregateAttrs([p])
     const o = agg(out), n = agg(inn)
-    return [{ minute: plan.minute, outName: out.name, inName: inn.name, outRole: out.role,
+    return [{ minute: plan.minute, outName: out.name, inName: inn.name, outRole: out.role, outIndex: ctx.homeSquad.indexOf(out),
       attackDelta: (n.attack - o.attack) / 11, defenseDelta: (n.defense - o.defense) / 11,
       finishingDelta: (n.finishing - o.finishing) / 11 }]
   })
 }
 /** 属性聚合 → 引擎 0-1 评分。改任一球员属性立即改变聚合，模拟直接读此结果。 */
-export function aggregateAttrs(squad: SquadPlayer[]) {
+export function aggregateAttrs(squad: Pick<SquadPlayer, 'attrs'>[]) {
   const avg = (k: keyof PlayerAttrs) => squad.reduce((s, p) => s + clampAttr(p.attrs[k]), 0) / Math.max(1, squad.length) / 20
   return {
     attack: clamp01((avg('shoot') + avg('pass') + avg('pace')) / 3),
@@ -210,6 +210,7 @@ export function enginePhaseTactics(ctx: MatchContextState, base: TeamTactics): R
       tempo: clamp01(eff.tempo + base.tempo - 0.6),
       width: clamp01(eff.width + base.widthPreference - 0.7),
       lineHeight: clamp01(eff.lineHeight),
+      buildupRisk: clamp01(base.buildupRisk + SIX_PHASES.find(p=>p.key===key)!.risk),
       positions: ctx.homeSquad.map((p, i) => {
         const pos = phasePosition(ctx, key, p, i)
         return { role: p.role, x: (100 - pos.y) / 100 * 105, y: pos.x / 100 * 68 }
@@ -218,24 +219,22 @@ export function enginePhaseTactics(ctx: MatchContextState, base: TeamTactics): R
   }
   return out
 }
-/** 由 MatchContext 生成引擎输入；阶段只做倾向修正，不动球员属性。 */
+/** 标签只决定编辑视图；比赛的基线用控球阶段，每次决策再匹配球区和球权。 */
 export function buildHomeTactics(ctx: MatchContextState, base: TeamTactics): TeamTactics {
   const agg = aggregateAttrs(ctx.homeSquad)
-  const phase = SIX_PHASES.find(p => p.key === ctx.activePhase) ?? SIX_PHASES[1]
   const phases = enginePhaseTactics(ctx, base)
-  const active = phases[ctx.activePhase]
+  const baseline = phases.PROGRESSION
   return {
     ...base, name: '曼城',
-    pressingIntensity: active.pressing, tempo: active.tempo, widthPreference: active.width,
-    buildupRisk: clamp01(base.buildupRisk + phase.risk),
+    pressingIntensity: baseline.pressing, tempo: baseline.tempo, widthPreference: baseline.width,
     attackRating: agg.attack, defenseRating: agg.defense,
     finishing: agg.finishing, keeperRating: agg.keeper,
-    formation: ctx.homeFormation, substitutions: engineSubPlans(ctx),
+    formation: ctx.homeFormation, substitutions: engineSubPlans(ctx), playerNames:ctx.homeSquad.map(p=>p.name),
     phaseTactics: phases,
   }
 }
 export const debugSnapshot = (ctx: MatchContextState, home: TeamTactics) =>
-  `引擎输入确认：阶段=${SIX_PHASES.find(p => p.key === ctx.activePhase)?.label} 种子=${ctx.seed} ` +
+  `引擎输入确认：六阶段方案 · ${ctx.boardUi?.planName||'当前草稿'} 种子=${ctx.seed} ` +
   `主队攻=${home.attackRating?.toFixed(3)} 防=${home.defenseRating?.toFixed(3)} 终结=${home.finishing.toFixed(3)} ` +
   `首发属性均值=${(ctx.homeSquad.reduce((s, p) => s + p.attrs.shoot, 0) / ctx.homeSquad.length).toFixed(2)}(射门) 对手=${ctx.awayName}`
 /** 预测界面 Board 六阶段 ↔ MatchContext 六阶段映射（同名阶段一一对应）。 */
@@ -243,11 +242,25 @@ export const BOARD_PHASE_MAP: Record<string, SixPhase> = {
   build: 'BUILD_UP', possession: 'PROGRESSION', attack: 'FINAL_THIRD',
   press: 'TRANSITION_DEFENSE', defend: 'OOP_LOW', transition: 'TRANSITION_ATTACK',
 }
+// 只存人工编排的关键帧，不存播放过程或模拟引擎事件。
+export interface SequenceFrame {
+  id:string
+  key:SixPhase
+  label:string
+  duration:number
+  positions:Record<string,PitchPos>
+  ball:PitchPos
+  flight:'ground'|'low'|'high'
+  bends:Record<string,number>
+}
 export interface BoardUiState {
   layers: { lanes: boolean; routes: boolean; block: boolean }
   motion: { follow: boolean; strength: number; opponent: boolean }
   settings: Record<string, { width: number; preset: string }>
   ball: PitchPos
+  phaseBalls?: Partial<Record<SixPhase,PitchPos>>
+  planName?: string
+  frames?: SequenceFrame[]
 }
 /** 预测界面 board → MatchContext：阵容/站位/阶段/预设/宽度/图层同源，保留已有自定义属性。 */
 export function syncBoardToContext(ctx: MatchContextState, board: {
@@ -279,5 +292,6 @@ export function syncBoardToContext(ctx: MatchContextState, board: {
   const active = board.positions[board.phase] ?? {}
   ctx.homePositions = Object.fromEntries(Object.entries(active).map(([pid, pt]) => [`city-${pid}`, { ...pt }]))
   ctx.boardUi = { layers: { ...board.layers }, motion: { ...board.motion },
-    settings: JSON.parse(JSON.stringify(board.settings)), ball: { ...board.ball } }
+    settings: JSON.parse(JSON.stringify(board.settings)), ball: { ...board.ball },
+    phaseBalls: { [ctx.activePhase]: {...board.ball} } }
 }
