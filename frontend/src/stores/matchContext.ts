@@ -3,7 +3,7 @@ import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
 import {
   applyPresetToContext, caToAttr, clampAttr, defaultContext, defaultPhaseParams, validateSubPlan,
-  type MatchContextState, type PhaseParams, type PitchPos, type PlayerAttrs, type SixPhase, type SquadPlayer, type SubPlan,
+  type Drawing, type MatchContextState, type PhaseParams, type PitchPos, type PlayerAttrs, type SixPhase, type SquadPlayer, type SubPlan,
 } from '../domain/matchContext'
 
 const KEY = 'city-match-context-v1'
@@ -99,6 +99,10 @@ export const useMatchContext = defineStore('matchContext', () => {
   function resetPhase(phase: SixPhase) {
     ctx.value.sixPhaseTactics[phase] = { positions: {}, params: defaultPhaseParams(phase) }
   }
+  function addDrawing(d: Drawing) { if (d.points.length > 1) ctx.value.drawings.push(d) }
+  function clearDrawings(scope?: string) {
+    ctx.value.drawings = scope ? ctx.value.drawings.filter(d => d.scope !== scope) : []
+  }
   return { ctx, setAttr, applyFmDefaults, setPhase, applyRealSquad, setPosition, swapStarter, addSubPlan, removeSubPlan,
-    setPhasePosition, setPhaseParam, setParamMode, applyPreset, resetPhase }
+    setPhasePosition, setPhaseParam, setParamMode, applyPreset, resetPhase, addDrawing, clearDrawings }
 })

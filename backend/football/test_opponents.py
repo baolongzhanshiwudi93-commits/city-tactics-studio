@@ -58,3 +58,21 @@ class FmCaTests(TestCase):
         self.assertEqual(saka["ca"], 180)
         self.assertIn("ca_coverage", result)
         self.assertGreater(result["ca_coverage"]["matched"], 0)
+
+class OpponentsBackfillTests(TestCase):
+    def test_fresh_snapshot_without_ca_coverage_forces_refresh(self):
+        """CA 上线前旧快照即使在周更窗口内也补抓，否则整周显示未匹配。"""
+        from unittest.mock import patch
+        from football.services.feeds import refresh
+        FeedSnapshot.objects.create(key="ratings", data={})
+        FeedSnapshot.objects.create(key="opponents", data={"source": "ESPN", "teams": []})
+        fresh = {"source": "ESPN 名单 + FM27 CA", "teams": [{"id": "359", "players": [
+            {"name_en": "Bukayo Saka", "ca": 180}]}],
+            "ca_coverage": {"matched": 1, "total": 1, "rate": 1}}
+        with patch("football.services.opponents.collect", return_value=fresh) as collect, \
+             patch("football.services.media.refresh_media", return_value=[]), \
+             patch("football.services.player_stats.refresh_player_stats", return_value=[]):
+            refresh()
+        collect.assert_called_once()
+        snap = FeedSnapshot.objects.get(pk="opponents")
+        self.assertEqual(snap.data["teams"][0]["players"][0]["ca"], 180)

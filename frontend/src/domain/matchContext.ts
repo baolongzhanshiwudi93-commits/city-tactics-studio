@@ -3,8 +3,10 @@
 import type { MatchEvent, PhaseTacticInput, TeamTactics } from './simulation'
 
 export interface PlayerAttrs { pace: number; pass: number; shoot: number; defend: number; stamina: number; form: number } // 1-20
-export interface SquadPlayer { id: string; name: string; number: number | null; role: string; attrs: PlayerAttrs; photo?: string; ca?: number | null; position?: string }
+export interface SquadPlayer { id: string; name: string; nameEn?: string; number: number | null; role: string; attrs: PlayerAttrs; photo?: string; ca?: number | null; position?: string }
 export interface SubPlan { id: string; minute: number; outId: string; inId: string }
+/** 画线：传球路线（实线）/跑动路线（虚线），scope 为布阵或某阶段，存 MatchContext。 */
+export interface Drawing { id: string; kind: 'pass' | 'run'; scope: string; points: PitchPos[] }
 export interface PitchPos { x: number; y: number } // 百分比，竖版球场：x 横向，y 纵向（0 进攻端，100 门将端）
 export type SixPhase = 'BUILD_UP' | 'PROGRESSION' | 'FINAL_THIRD' | 'TRANSITION_ATTACK' | 'TRANSITION_DEFENSE' | 'OOP_LOW'
 export const SIX_PHASES: { key: SixPhase; label: string; pressing: number; tempo: number; width: number; risk: number }[] = [
@@ -124,6 +126,7 @@ export interface MatchContextState {
   globalParams: PhaseParams
   paramMode: 'phase' | 'global'
   appliedPreset: string
+  drawings: Drawing[]
   seed: number
   timeline: MatchEvent[]
   lastRunDebug: string
@@ -133,7 +136,7 @@ export const defaultContext = (): MatchContextState => ({
   homePositions: {}, subPlans: [],
   awayTeamId: '', awayName: '对手', awayFormation: '4-2-3-1',
   activePhase: 'PROGRESSION', sixPhaseTactics: defaultSixPhaseTactics(),
-  globalParams: { pressing: 0.7, tempo: 0.6, width: 0.7, lineHeight: 0.65 }, paramMode: 'phase', appliedPreset: '', seed: 20261230, timeline: [], lastRunDebug: '',
+  globalParams: { pressing: 0.7, tempo: 0.6, width: 0.7, lineHeight: 0.65 }, paramMode: 'phase', appliedPreset: '', drawings: [], seed: 20261230, timeline: [], lastRunDebug: '',
 })
 /** 换人计划校验：分钟 1-90、下场者在首发、上场者在替补、同一人不能重复上下。返回错误文案或 null。 */
 export function validateSubPlan(ctx: MatchContextState, plan: SubPlan): string | null {
