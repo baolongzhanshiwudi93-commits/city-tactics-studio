@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { defaultContext, validateSubPlan, engineSubPlans, buildHomeTactics, attrsFromCa } from '../src/domain/matchContext.ts'
+import { defaultContext, validateSubPlan, engineSubPlans, buildHomeTactics, attrsFromCa, syncBoardToContext, BOARD_PHASE_MAP } from '../src/domain/matchContext.ts'
 import { simulateMatch, defaultTactics } from '../src/domain/simulation.ts'
 import { slots, shapes } from '../src/domain/tactics.ts'
 
@@ -141,4 +141,25 @@ test('回放实时状态/球路轨迹/竖版坐标', () => {
   if (goalIdx >= 0) assert.ok(ballTrail(replay, goalIdx).length >= 2)
   assert.deepEqual(verticalPos(105, 34), { left: 50, top: 0 })
   assert.deepEqual(verticalPos(0, 0), { left: 0, top: 100 })
+})
+
+test('预测 board 同步 MatchContext：阵容/六阶段/预设宽度/图层同源且保留自定义属性', () => {
+  const ctx = defaultContext()
+  ctx.homeSquad[0] = { ...ctx.homeSquad[0], id: 'city-1', attrs: { pace: 19, pass: 18, shoot: 17, defend: 16, stamina: 15, form: 14 } }
+  const board = { formation: '4-3-3', phase: 'press',
+    xi: [{ player: { id: 1, position: 'FW' }, number: 9, role: 'ST' }],
+    bench: [{ player: { id: 2, position: 'MF' }, number: 8, role: 'CM' }],
+    positions: { press: { 1: { x: 50, y: 20 } }, build: { 1: { x: 50, y: 60 } } },
+    layers: { lanes: true, routes: false, block: true },
+    motion: { follow: true, strength: 65, opponent: true },
+    settings: { press: { width: 55, preset: 'press' } }, ball: { x: 50, y: 30 } }
+  syncBoardToContext(ctx, board, id => ({ name: id === 1 ? '哈兰德' : '替补', photo: 'x.jpg', ca: 180 }))
+  assert.equal(ctx.homeFormation, '4-3-3')
+  assert.equal(ctx.activePhase, BOARD_PHASE_MAP.press)
+  assert.equal(ctx.homeSquad[0].name, '哈兰德')
+  assert.equal(ctx.homeSquad[0].attrs.pace, 19) // 自定义属性不覆盖
+  assert.deepEqual(ctx.sixPhaseTactics.TRANSITION_DEFENSE.positions['city-1'], { x: 50, y: 20 })
+  assert.equal(ctx.sixPhaseTactics.TRANSITION_DEFENSE.params.width, 0.55)
+  assert.equal(ctx.boardUi.layers.lanes, true)
+  assert.equal(ctx.boardUi.motion.opponent, true)
 })

@@ -130,6 +130,7 @@ export interface MatchContextState {
   seed: number
   timeline: MatchEvent[]
   lastRunDebug: string
+  boardUi?: BoardUiState
 }
 export const defaultContext = (): MatchContextState => ({
   homeSquad: defaultHomeSquad(), homeBench: [], homeFormation: '4-2-3-1',
@@ -237,3 +238,46 @@ export const debugSnapshot = (ctx: MatchContextState, home: TeamTactics) =>
   `引擎输入确认：阶段=${SIX_PHASES.find(p => p.key === ctx.activePhase)?.label} 种子=${ctx.seed} ` +
   `主队攻=${home.attackRating?.toFixed(3)} 防=${home.defenseRating?.toFixed(3)} 终结=${home.finishing.toFixed(3)} ` +
   `首发属性均值=${(ctx.homeSquad.reduce((s, p) => s + p.attrs.shoot, 0) / ctx.homeSquad.length).toFixed(2)}(射门) 对手=${ctx.awayName}`
+/** 预测界面 Board 六阶段 ↔ MatchContext 六阶段映射（同名阶段一一对应）。 */
+export const BOARD_PHASE_MAP: Record<string, SixPhase> = {
+  build: 'BUILD_UP', possession: 'PROGRESSION', attack: 'FINAL_THIRD',
+  press: 'TRANSITION_DEFENSE', defend: 'OOP_LOW', transition: 'TRANSITION_ATTACK',
+}
+export interface BoardUiState {
+  layers: { lanes: boolean; routes: boolean; block: boolean }
+  motion: { follow: boolean; strength: number; opponent: boolean }
+  settings: Record<string, { width: number; preset: string }>
+  ball: PitchPos
+}
+/** 预测界面 board → MatchContext：阵容/站位/阶段/预设/宽度/图层同源，保留已有自定义属性。 */
+export function syncBoardToContext(ctx: MatchContextState, board: {
+  formation: string; phase: string
+  xi: { player: { id: number; position: string }; number: number | null; role: string }[]
+  bench: { player: { id: number; position: string }; number: number | null; role: string }[]
+  positions: Record<string, Record<string, PitchPos>>
+  layers: BoardUiState['layers']; motion: BoardUiState['motion']
+  settings: BoardUiState['settings']; ball: PitchPos
+}, resolve: (id: number) => { name: string; nameEn?: string; photo?: string; ca?: number | null }) {
+  const existing = new Map([...ctx.homeSquad, ...ctx.homeBench].map(p => [p.id, p]))
+  const toPlayer = (e: typeof board.xi[number]): SquadPlayer => {
+    const id = `city-${e.player.id}`; const old = existing.get(id); const info = resolve(e.player.id)
+    return { id, name: info.name, nameEn: info.nameEn, number: e.number, role: e.role,
+      position: e.player.position, photo: info.photo || old?.photo || '',
+      ca: info.ca ?? old?.ca ?? null, attrs: old?.attrs ?? attrsFromCa(info.ca, e.player.position) }
+  }
+  ctx.homeSquad = board.xi.map(toPlayer)
+  ctx.homeBench = board.bench.map(toPlayer)
+  ctx.homeFormation = board.formation
+  ctx.activePhase = BOARD_PHASE_MAP[board.phase] ?? ctx.activePhase
+  for (const [boardPhase, six] of Object.entries(BOARD_PHASE_MAP)) {
+    const pos: Record<string, PitchPos> = {}
+    for (const [pid, pt] of Object.entries(board.positions[boardPhase] ?? {})) pos[`city-${pid}`] = { ...pt }
+    if (Object.keys(pos).length) ctx.sixPhaseTactics[six].positions = pos
+    const width = board.settings[boardPhase]?.width
+    if (width) ctx.sixPhaseTactics[six].params.width = Math.min(1, Math.max(0, width / 100))
+  }
+  const active = board.positions[board.phase] ?? {}
+  ctx.homePositions = Object.fromEntries(Object.entries(active).map(([pid, pt]) => [`city-${pid}`, { ...pt }]))
+  ctx.boardUi = { layers: { ...board.layers }, motion: { ...board.motion },
+    settings: JSON.parse(JSON.stringify(board.settings)), ball: { ...board.ball } }
+}
