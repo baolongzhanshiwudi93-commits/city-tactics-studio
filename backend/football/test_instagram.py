@@ -71,3 +71,15 @@ class InstagramErrorTests(SimpleTestCase):
             with patch.dict(os.environ, ENV), \
                     patch("football.services.feeds.fetch", return_value=json.dumps(payload)):
                 self.assertIsNone(instagram("r.aitnouri"))
+
+    def test_latest_post_image_is_returned(self):
+        payload = {"business_discovery": {"media": {"data": [{
+            "permalink": "https://www.instagram.com/p/ABC123/",
+            "timestamp": "2026-12-31T10:00:00+0000", "caption": "hi",
+            "like_count": 5, "media_type": "VIDEO",
+            "media_url": "https://cdn.example/video.mp4",
+            "thumbnail_url": "https://cdn.example/cover.jpg"}]}}}
+        with patch.dict(os.environ, ENV), \
+                patch("football.services.feeds.fetch", return_value=json.dumps(payload)):
+            post = instagram("someplayer")
+        self.assertEqual(post["image"], "https://cdn.example/cover.jpg")

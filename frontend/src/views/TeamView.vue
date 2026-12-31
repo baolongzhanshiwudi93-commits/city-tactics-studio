@@ -12,7 +12,7 @@ import AsyncState from '../components/AsyncState.vue'
 import roster from '../assets/profiles.json'
 
 type Group = { title:string; items:{label:string;value:number|null;max:number}[] }
-type Post = { handle:string; profileUrl:string; url:string; dateBeijing:string; summary:string; kind:string; likes:number|null }
+type Post = { handle:string; profileUrl:string; url:string; dateBeijing:string; summary:string; kind:string; likes:number|null; image?:string }
 type Card = {
   availability?:string;group?:string
   name:string;number:number;role:string;english:string;nationality:string;loan:string;ovr:number;pos:string;
@@ -124,7 +124,8 @@ onMounted(load)
     <small class="medical">伤停信息可能不完整，以俱乐部官方消息为准；能力数据为 FM27 档案核对值。</small>
     <div class="player-grid">
       <button v-for="p in visible" :key="p.english" class="player-card" @click="open(p)">
-        <img v-if="pic(p.name)||p.photo" :src="pic(p.name)||p.photo" alt="" loading="lazy"/>
+        <img v-if="tab==='ins'&&p.post?.image" class="ins-thumb" :src="p.post.image" alt="" loading="lazy" referrerpolicy="no-referrer"/>
+        <img v-else-if="pic(p.name)||p.photo" :src="pic(p.name)||p.photo" alt="" loading="lazy"/>
         <span v-else class="portrait" aria-hidden="true">{{p.number||p.pos}}</span>
         <span class="player-main"><strong><template v-for="(part,i) in highlightParts(p.name,search)" :key="i"><mark v-if="part.hit">{{part.text}}</mark><template v-else>{{part.text}}</template></template> <small v-if="p.availability" class="absence">⚕ {{p.availability}}</small></strong><small>{{p.role}} · #{{p.number||'—'}} {{p.group}}</small>
           <small v-if="tab==='ins'&&p.post">@{{p.post.handle}} · {{p.post.dateBeijing}}</small>
@@ -171,6 +172,7 @@ onMounted(load)
           <h3>最近 Ins <small>({{selected.checked||archive.checked}} 核对)</small></h3>
           <a :href="selected.post.profileUrl" target="_blank" rel="noopener">@{{selected.post.handle}} <ArrowUpRight/></a>
           <p>{{selected.post.dateBeijing}} · {{selected.post.kind}} <template v-if="selected.post.likes!=null">· {{selected.post.likes.toLocaleString()}} 赞</template></p>
+          <a v-if="selected.post.image" class="post-image" :href="selected.post.url" target="_blank" rel="noopener"><img :src="selected.post.image" alt="最新 Ins 帖子图片" loading="lazy" referrerpolicy="no-referrer"/></a>
           <p>{{selected.post.summary}}</p>
           <a :href="selected.post.url" target="_blank" rel="noopener">打开原帖 <ArrowUpRight/></a>
         </section>

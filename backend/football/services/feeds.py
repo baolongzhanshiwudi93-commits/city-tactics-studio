@@ -208,7 +208,7 @@ def instagram(handle):
     account = os.environ["IG_BUSINESS_ID"]
     if not account.isdecimal() or not re.fullmatch(r"[A-Za-z0-9_.]+", handle):
         raise ValueError("invalid profile")
-    fields = "business_discovery.username(%s){media.limit(1){permalink,timestamp,caption,like_count,media_type}}" % handle
+    fields = "business_discovery.username(%s){media.limit(1){permalink,timestamp,caption,like_count,media_type,media_url,thumbnail_url}}" % handle
     try:
         data = json.loads(fetch(f"https://graph.facebook.com/v25.0/{account}?{urlencode({'fields': fields})}",
                                 {"Authorization": "Bearer " + os.environ["IG_ACCESS_TOKEN"]}))
@@ -235,8 +235,13 @@ def instagram(handle):
     if not re.fullmatch(r"https://www\.instagram\.com/(p|reel)/[\w-]+/?", post["permalink"]):
         return None
     stamp = timezone.localtime(datetime.fromisoformat(post["timestamp"]))
+    # 图片只接受 https 直链（Meta CDN），视频用 thumbnail_url 封面，缺失时前端不显示图。
+    image = post.get("thumbnail_url") or post.get("media_url") or ""
+    if not (isinstance(image, str) and image.startswith("https://")):
+        image = ""
     return {"handle": handle, "url": post["permalink"], "dateBeijing": stamp.strftime("%Y-%m-%d %H:%M"),
-            "summary": post.get("caption", "")[:160], "likes": post.get("like_count"), "kind": post["media_type"]}
+            "summary": post.get("caption", "")[:160], "likes": post.get("like_count"),
+            "kind": post.get("media_type", ""), "image": image}
 
 
 def refresh(*, retry_only=False):
@@ -294,7 +299,8 @@ def refresh(*, retry_only=False):
     if authorized:
         for handle in os.getenv("IG_HANDLES", "").split(","):
             if handle:
-                update(f"ins:{handle}", lambda: instagram(handle), timedelta(hours=23))
+                update(f"ins:{handle}", lambda: instagram(handle), timedelta(hours=23),
+                       stale_if=lambda data: not (isinstance(data, dict) and "image" in data))
     else:
         messages.append("ins: not connected")
     instagram_defaults = {"next_check": None, "last_error": (
