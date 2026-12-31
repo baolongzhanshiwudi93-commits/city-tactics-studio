@@ -144,7 +144,7 @@ option {background:var(--panel);color:var(--text)}
 .width input {width:100%;accent-color:var(--sky);height:5px}
 .layer {cursor:pointer;min-height:37px;color:#d3e0ed}
 .layer svg {color:var(--muted)}
-.layer input {appearance:none;background:#364452;width:32px;height:18px;border-radius:12px;transition:background .2s}
+.layer input {flex:none;appearance:none;background:#364452;width:32px;height:18px;border-radius:12px;transition:background .2s}
 .layer input:before {content:"";display:block;background:#f7fcff;width:14px;height:14px;border-radius:50%;margin:2px;transition:transform .2s}
 .layer input:checked {background:var(--sky)}
 .layer input:checked:before {transform:translateX(14px)}
@@ -316,7 +316,8 @@ dialog .library {overflow-wrap:anywhere}
 .team-page .absence{color:#ff998e}
 .team-page .player-main :is(strong,small){overflow-wrap:anywhere;white-space:normal}
 .team-toolbar label {border:1px solid var(--rule);background:var(--panel);padding:0 12px;height:40px;border-radius:6px;flex:1;max-width:400px}
-.team-toolbar input {flex:1;width:100%}
+.team-toolbar input:not([type=checkbox]) {flex:1;width:100%}
+.team-toolbar label.layer {flex:none}
 .team-toolbar svg {width:16px;color:var(--muted)}
 .team-toolbar span {color:var(--muted);font-size:13px;margin-left:auto}
 .player-grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:12px;margin-top:15px}
