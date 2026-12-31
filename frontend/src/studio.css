@@ -352,7 +352,7 @@ dialog .library {overflow-wrap:anywhere}
 .post-block a {justify-content:start;width:fit-content}
 .player-card img.ins-thumb {border-radius:8px}
 .post-block .post-image {display:block;width:100%;max-width:100%}
-.post-block .post-image img {display:block;width:100%;max-width:100%;height:auto;max-height:420px;object-fit:cover;border-radius:8px}
+.post-block .post-image img {display:block;width:100%;max-width:100%;height:auto;max-height:560px;object-fit:contain;background:#0b1622;border-radius:8px}
 @media(max-width:1110px){
   .app-header nav a {padding-inline:7px;gap:5px}
   .daily-badge span {display:none}
