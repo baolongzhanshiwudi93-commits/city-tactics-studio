@@ -55,3 +55,19 @@ class InstagramErrorTests(SimpleTestCase):
         self.assertIn("<redacted>", error.detail)
         self.assertNotIn("A" * 40, error.detail)
         self.assertLessEqual(len(error.detail), 120)
+
+    def test_invalid_user_id_is_skipped_not_failed(self):
+        # handle 正确但账号非专业/创作者时 Meta 报 110/2207013，跳过保留快照。
+        payload = {"error": {"message": "Invalid user id", "code": 110,
+                             "error_subcode": 2207013}}
+        with patch.dict(os.environ, ENV), \
+                patch("football.services.feeds.fetch", side_effect=http_error(payload)):
+            self.assertIsNone(instagram("marcusbettinelli"))
+
+    def test_missing_media_is_skipped_not_keyerror(self):
+        for payload in ({"business_discovery": {}},
+                        {"business_discovery": {"media": {"data": []}}},
+                        {"business_discovery": {"media": {"data": [{"permalink": "x"}]}}}):
+            with patch.dict(os.environ, ENV), \
+                    patch("football.services.feeds.fetch", return_value=json.dumps(payload)):
+                self.assertIsNone(instagram("r.aitnouri"))
