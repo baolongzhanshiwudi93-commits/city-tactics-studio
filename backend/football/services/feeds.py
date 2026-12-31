@@ -208,7 +208,7 @@ def instagram(handle):
     account = os.environ["IG_BUSINESS_ID"]
     if not account.isdecimal() or not re.fullmatch(r"[A-Za-z0-9_.]+", handle):
         raise ValueError("invalid profile")
-    fields = "business_discovery.username(%s){media.limit(1){permalink,timestamp,caption,like_count,media_type,media_url,thumbnail_url}}" % handle
+    fields = "business_discovery.username(%s){media.limit(5){permalink,timestamp,caption,like_count,media_type,media_url,thumbnail_url}}" % handle
     try:
         data = json.loads(fetch(f"https://graph.facebook.com/v25.0/{account}?{urlencode({'fields': fields})}",
                                 {"Authorization": "Bearer " + os.environ["IG_ACCESS_TOKEN"]}))
@@ -229,8 +229,10 @@ def instagram(handle):
     discovery = data.get("business_discovery") if isinstance(data, dict) else None
     media = discovery.get("media") if isinstance(discovery, dict) else None
     posts = media.get("data") if isinstance(media, dict) else None
-    post = posts[0] if isinstance(posts, list) and posts else None
-    if not isinstance(post, dict) or not post.get("permalink") or not post.get("timestamp"):
+    # 置顶帖会排在最前，只取第一条会漏掉新帖：取最近 5 条按时间选最新。
+    candidates = [p for p in posts if isinstance(p, dict) and p.get("permalink") and p.get("timestamp")] if isinstance(posts, list) else []
+    post = max(candidates, key=lambda p: p["timestamp"], default=None)
+    if post is None:
         return None
     if not re.fullmatch(r"https://www\.instagram\.com/(p|reel)/[\w-]+/?", post["permalink"]):
         return None
@@ -241,7 +243,7 @@ def instagram(handle):
         image = ""
     return {"handle": handle, "url": post["permalink"], "dateBeijing": stamp.strftime("%Y-%m-%d %H:%M"),
             "summary": post.get("caption", "")[:160], "likes": post.get("like_count"),
-            "kind": post.get("media_type", ""), "image": image}
+            "kind": post.get("media_type", ""), "image": image, "v": 2}
 
 
 def refresh(*, retry_only=False):
@@ -300,7 +302,7 @@ def refresh(*, retry_only=False):
         for handle in os.getenv("IG_HANDLES", "").split(","):
             if handle:
                 update(f"ins:{handle}", lambda: instagram(handle), timedelta(hours=23),
-                       stale_if=lambda data: not (isinstance(data, dict) and "image" in data))
+                       stale_if=lambda data: not (isinstance(data, dict) and data.get("v") == 2))
     else:
         messages.append("ins: not connected")
     instagram_defaults = {"next_check": None, "last_error": (

@@ -83,3 +83,19 @@ class InstagramErrorTests(SimpleTestCase):
                 patch("football.services.feeds.fetch", return_value=json.dumps(payload)):
             post = instagram("someplayer")
         self.assertEqual(post["image"], "https://cdn.example/cover.jpg")
+
+    def test_pinned_old_post_does_not_shadow_newer_post(self):
+        # 置顶旧帖排第一时，应按 timestamp 选更新的帖子。
+        def item(code, ts):
+            return {"permalink": f"https://www.instagram.com/p/{code}/", "timestamp": ts,
+                    "caption": code, "like_count": 1, "media_type": "IMAGE",
+                    "media_url": "https://cdn.example/x.jpg"}
+        payload = {"business_discovery": {"media": {"data": [
+            item("OLD123", "2026-10-07T11:41:00+0000"),
+            item("NEW456", "2026-12-30T10:00:00+0000")]}}}
+        with patch.dict(os.environ, ENV), \
+                patch("football.services.feeds.fetch", return_value=json.dumps(payload)) as fetch:
+            post = instagram("maxalleyne")
+        self.assertIn("NEW456", post["url"])
+        self.assertEqual(post["v"], 2)
+        self.assertIn("media.limit%285%29", fetch.call_args[0][0])
