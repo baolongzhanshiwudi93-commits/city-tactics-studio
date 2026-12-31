@@ -1,0 +1,57 @@
+"""Instagram 错误透传：只记录 Meta code/subcode/message，绝不记录令牌。"""
+import io
+import json
+import os
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+from django.test import SimpleTestCase
+
+from .services.feeds import InstagramError, instagram
+
+ENV = {"IG_BUSINESS_ID": "1234567890", "IG_ACCESS_TOKEN": "secret-token-value"}
+
+
+def http_error(payload, code=400):
+    return HTTPError("https://graph.facebook.com/v25.0/1234567890", code, "Bad Request",
+                     {}, io.BytesIO(json.dumps(payload).encode()))
+
+
+class InstagramErrorTests(SimpleTestCase):
+    def test_meta_error_body_is_passed_through(self):
+        payload = {"error": {"message": "(#10) Application does not have permission",
+                             "type": "OAuthException", "code": 10, "error_subcode": 200}}
+        with patch.dict(os.environ, ENV), \
+                patch("football.services.feeds.fetch", side_effect=http_error(payload)):
+            with self.assertRaises(InstagramError) as caught:
+                instagram("someplayer")
+        self.assertEqual(caught.exception.code, 10)
+        self.assertEqual(caught.exception.subcode, 200)
+        self.assertIn("meta:10/200:", caught.exception.detail)
+        self.assertIn("does not have permission", caught.exception.detail)
+        self.assertNotIn("secret-token-value", caught.exception.detail)
+
+    def test_error_in_200_payload_is_passed_through(self):
+        payload = {"error": {"message": "Invalid OAuth access token", "code": 190,
+                             "error_subcode": 463}}
+        with patch.dict(os.environ, ENV), \
+                patch("football.services.feeds.fetch", return_value=json.dumps(payload)):
+            with self.assertRaises(InstagramError) as caught:
+                instagram("someplayer")
+        self.assertEqual(caught.exception.detail,
+                         "meta:190/463:Invalid OAuth access token")
+
+    def test_unparsable_error_body_falls_back_to_http_code(self):
+        bad = HTTPError("https://graph.facebook.com/", 500, "Server Error", {},
+                        io.BytesIO(b"not json"))
+        with patch.dict(os.environ, ENV), \
+                patch("football.services.feeds.fetch", side_effect=bad):
+            with self.assertRaises(InstagramError) as caught:
+                instagram("someplayer")
+        self.assertEqual(caught.exception.detail, "meta:500/?:http error")
+
+    def test_long_strings_in_message_are_redacted_and_truncated(self):
+        error = InstagramError(10, 200, "token " + "A" * 80 + " leaked\n" + "x" * 200)
+        self.assertIn("<redacted>", error.detail)
+        self.assertNotIn("A" * 40, error.detail)
+        self.assertLessEqual(len(error.detail), 120)

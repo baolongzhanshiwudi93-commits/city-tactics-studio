@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from html.parser import HTMLParser
 from http.client import HTTPException
 from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from django.db import transaction
@@ -183,14 +184,43 @@ def ratings():
     return result
 
 
+class InstagramError(ValueError):
+    """Meta Graph API 错误：只携带 code/subcode/message，绝不携带令牌。"""
+
+    def __init__(self, code, subcode, message):
+        self.code, self.subcode = code, subcode
+        # message 可能含换行或长串标识，脱敏后再进日志/状态。
+        clean = re.sub(r"[A-Za-z0-9_\-]{40,}", "<redacted>", " ".join(str(message).split()))
+        self.detail = f"meta:{code}/{subcode}:{clean}"[:120]
+        super().__init__(self.detail)
+
+
+def _meta_error(payload):
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if not isinstance(error, dict):
+        return None
+    return InstagramError(error.get("code", "?"), error.get("error_subcode", "?"),
+                          error.get("message", "unknown"))
+
+
 def instagram(handle):
     """仅使用获授权的 Meta Business Discovery，普通账号或无权限时保留快照。"""
     account = os.environ["IG_BUSINESS_ID"]
     if not account.isdecimal() or not re.fullmatch(r"[A-Za-z0-9_.]+", handle):
         raise ValueError("invalid profile")
     fields = "business_discovery.username(%s){media.limit(1){permalink,timestamp,caption,like_count,media_type}}" % handle
-    data = json.loads(fetch(f"https://graph.facebook.com/v25.0/{account}?{urlencode({'fields': fields})}",
-                            {"Authorization": "Bearer " + os.environ["IG_ACCESS_TOKEN"]}))
+    try:
+        data = json.loads(fetch(f"https://graph.facebook.com/v25.0/{account}?{urlencode({'fields': fields})}",
+                                {"Authorization": "Bearer " + os.environ["IG_ACCESS_TOKEN"]}))
+    except HTTPError as http_error:
+        # Meta 错误体在响应 JSON 里；只取 code/subcode/message，令牌不在其中也不记录。
+        try:
+            parsed = _meta_error(json.loads(http_error.read(65536).decode("utf8", "replace")))
+        except (ValueError, OSError, HTTPException):
+            parsed = None
+        raise parsed or InstagramError(http_error.code, "?", "http error") from None
+    if _meta_error(data):
+        raise _meta_error(data)
     post = data["business_discovery"]["media"]["data"][0]
     if not re.fullmatch(r"https://www\.instagram\.com/(p|reel)/[\w-]+/?", post["permalink"]):
         raise ValueError("invalid post")
@@ -206,6 +236,7 @@ def refresh(*, retry_only=False):
         return []
     messages = []
     failures = []
+    instagram_error_detail = [""]
 
     def update(key, read, age, match=None, stale_if=None):
         snap = FeedSnapshot.objects.filter(pk=key, checked_at__gt=now-age).first()
@@ -220,7 +251,11 @@ def refresh(*, retry_only=False):
             messages.append(f"{key}: {'ok' if value else 'pending'}")
         except (OSError, HTTPException, ValueError, TypeError, IndexError, KeyError, AttributeError) as error:
             failures.append(key)
-            messages.append(f"{key}: {type(error).__name__}")
+            if isinstance(error, InstagramError):
+                instagram_error_detail[0] = error.detail
+                messages.append(f"{key}: {error.detail}")
+            else:
+                messages.append(f"{key}: {type(error).__name__}")
 
     upcoming = Match.objects.filter(source="espn", status="scheduled", kickoff__gt=now,
                                     kickoff__lte=now+timedelta(days=3)).order_by("kickoff")[:2]
@@ -253,7 +288,8 @@ def refresh(*, retry_only=False):
     else:
         messages.append("ins: not connected")
     instagram_defaults = {"next_check": None, "last_error": (
-        "instagram-failure" if any(f.startswith("ins:") for f in failures)
+        instagram_error_detail[0] or "instagram-failure"
+        if any(f.startswith("ins:") for f in failures)
         else "" if authorized else "unauthorized")}
     if authorized:
         instagram_defaults["last_success"] = now
