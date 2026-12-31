@@ -218,12 +218,22 @@ def instagram(handle):
             parsed = _meta_error(json.loads(http_error.read(65536).decode("utf8", "replace")))
         except (ValueError, OSError, HTTPException):
             parsed = None
+        # 110/2207013 Invalid user id：handle 正确但账号非专业/创作者，
+        # Business Discovery 查不到，跳过保留旧快照，不算同步失败。
+        if parsed and parsed.code == 110 and parsed.subcode == 2207013:
+            return None
         raise parsed or InstagramError(http_error.code, "?", "http error") from None
     if _meta_error(data):
         raise _meta_error(data)
-    post = data["business_discovery"]["media"]["data"][0]
+    # 账号无媒体/字段缺失时容错跳过，不抛 KeyError。
+    discovery = data.get("business_discovery") if isinstance(data, dict) else None
+    media = discovery.get("media") if isinstance(discovery, dict) else None
+    posts = media.get("data") if isinstance(media, dict) else None
+    post = posts[0] if isinstance(posts, list) and posts else None
+    if not isinstance(post, dict) or not post.get("permalink") or not post.get("timestamp"):
+        return None
     if not re.fullmatch(r"https://www\.instagram\.com/(p|reel)/[\w-]+/?", post["permalink"]):
-        raise ValueError("invalid post")
+        return None
     stamp = timezone.localtime(datetime.fromisoformat(post["timestamp"]))
     return {"handle": handle, "url": post["permalink"], "dateBeijing": stamp.strftime("%Y-%m-%d %H:%M"),
             "summary": post.get("caption", "")[:160], "likes": post.get("like_count"), "kind": post["media_type"]}
